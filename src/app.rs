@@ -71,6 +71,7 @@ pub enum View {
     List(u64),
     Search,
     Pomodoro,
+    Corbeille,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,6 +109,8 @@ impl Pomo {
 pub struct Out {
     pub hide: bool,
     pub quit: bool,
+    /// ouvrir la fenêtre principale (depuis un rappel)
+    pub montrer: bool,
 }
 
 struct DragTask(u64);
@@ -125,6 +128,8 @@ enum Act {
     Reorder(u64, u64),
     Step(u64, usize),
     AddSuggestion(u64),
+    Sauter(u64),
+    Restaurer(u64),
 }
 
 pub struct App {
@@ -169,14 +174,23 @@ pub struct App {
     help: bool,
     settings_open: bool,
     show_done: bool,
+    /// saisie rapide : texte en cours, fenêtre demandée, raccourci refusé par Windows
+    saisie_text: String,
+    pub saisie_ouverte: bool,
+    pub saisie_prise: bool,
+    /// section « Masquées » dépliée
+    show_hidden: bool,
+    /// essais : menu « répéter » ouvert pour une capture
+    essai_menu: bool,
     suggest_open: bool,
     pomo: Option<Pomo>,
     /// tâche choisie dans l'onglet Pomodoro (None = session libre)
     pomo_task: Option<u64>,
     /// Pénombre (`Penombre.exe`) pour le mode Dodo ; absent = rien d'affiché
     pub penombre: Option<PathBuf>,
-    last_done: Option<(u64, Instant)>,
-    deleted: Option<u64>,
+    /// annuler / refaire ; `hist_gen` : génération déjà notée
+    hist: crate::historique::Historique,
+    hist_gen: u64,
     rename: Option<(u64, String)>,
     confirm_delete_list: Option<u64>,
     /// panneau de détail : tâche affichée et champs en cours de saisie
@@ -187,6 +201,9 @@ pub struct App {
     /// champ échéance / rappel modifié à la main : sinon, en sortir ne change rien
     due_edited: bool,
     remind_edited: bool,
+    debut_text: String,
+    debut_edited: bool,
+    pause_text: String,
     /// champ « répéter » et « jusqu'au » du panneau de détail
     repeat_text: String,
     repeat_edited: bool,
@@ -238,6 +255,8 @@ impl App {
         data.roll(today);
         let maj = socle::ui::maj::MiseAJour::new(crate::updater(), data.settings.maj.clone());
         App {
+            hist: crate::historique::Historique::new(&data),
+            hist_gen: 1,
             pal,
             hab,
             maj,
@@ -271,12 +290,18 @@ impl App {
             help: false,
             settings_open: false,
             show_done: false,
+            show_hidden: false,
+            saisie_text: String::new(),
+            saisie_ouverte: false,
+            saisie_prise: false,
+            essai_menu: false,
+            debut_text: String::new(),
+            debut_edited: false,
+            pause_text: String::new(),
             suggest_open: false,
             pomo: None,
             pomo_task: None,
             penombre: penombre(),
-            last_done: None,
-            deleted: None,
             rename: None,
             confirm_delete_list: None,
             detail_for: None,
@@ -302,6 +327,14 @@ impl App {
         self.generation += 1;
         let n = Instant::now();
         self.dirty = Some((self.dirty.map_or(n, |d| d.0), n));
+    }
+
+    /// Ce que l'utilisateur vient de changer devient annulable.
+    fn noter(&mut self) {
+        if self.hist_gen != self.generation {
+            self.hist_gen = self.generation;
+            self.hist.noter(&self.data);
+        }
     }
 
     /// Enregistrement différé : 400 ms de calme, au plus 3 s ; écriture atomique sur un thread.
@@ -391,6 +424,7 @@ impl App {
     /// Logique de fond, fenêtre visible ou non. Renvoie (à redessiner, prochain réveil).
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
         let now = now();
+        self.noter();
         self.occupe_copper();
         let mut changed = false;
         let mut wake: Option<Duration> = None;
@@ -401,15 +435,25 @@ impl App {
             self.touch();
             changed = true;
         }
+        // rappels réglés ailleurs : cochés, supprimés, reportés
+        let d = &self.data;
+        if d.rappels.iter().any(|id| !d.rappel_en_attente(*id)) {
+            let reste = d.rappels.iter().copied().filter(|id| d.rappel_en_attente(*id)).collect();
+            self.data.rappels = reste;
+            self.touch();
+        }
         let fired = self.data.due_reminders(now);
         if !fired.is_empty() {
             if self.data.settings.notifications {
-                // une seule notification : des appels rapprochés s'écraseraient (retour de veille)
-                let titles: Vec<&str> = fired.iter().map(|f| f.1.as_str()).collect();
-                tray::notify(tr!("Rappel"), &titles.join("\n"));
+                self.data.rappels.extend(fired.iter().map(|f| f.0));
             }
             self.touch();
             changed = true;
+        }
+        if self.hist_gen != self.generation {
+            // minuit, rappel notifié : rien que l'utilisateur ait à annuler
+            self.hist_gen = self.generation;
+            self.hist.absorber(&self.data);
         }
         if let Some(r) = self.data.next_reminder() {
             at((r - now).to_std().unwrap_or_default() + Duration::from_millis(20));
@@ -435,6 +479,43 @@ impl App {
         }
         self.widget_tick();
         (changed, wake)
+    }
+
+    /// Bouton d'un rappel : 0 terminer (ou +1), 1 dans 10 min, 2 dans 1 h, 3 demain à la même heure.
+    fn rappel_action(&mut self, id: u64, i: usize) {
+        let n = now();
+        let heure = self.data.get(id).and_then(|t| t.remind).map_or(nine(), |r| r.time());
+        let quand = match i {
+            0 => {
+                self.data.rappels.retain(|x| *x != id);
+                return self.apply(Act::Toggle(id));
+            }
+            1 => n + CDur::minutes(10),
+            2 => n + CDur::hours(1),
+            _ => (n.date() + CDur::days(1)).and_time(heure),
+        };
+        let quand = quand.with_second(0).unwrap_or(quand);
+        self.data.reporter(id, quand.date(), Some(quand.time()), n);
+        self.data.rappels.retain(|x| *x != id);
+        self.detail_for = None;
+        self.touch();
+    }
+
+    /// Couleurs des petites fenêtres : celles du thème, toujours opaques, avec l'accent affiché.
+    pub fn pal_petite(&self) -> Colors {
+        let mut p = self.hab.palette_base();
+        let a = self.hab.palette();
+        (p.accent, p.on_accent, p.sel_bg) = (a.accent, a.on_accent, theme::blend(p.surface, a.accent, 0.3));
+        p
+    }
+
+    /// Polices des petites fenêtres : celles de l'appli, à la taille choisie dans Apparence.
+    pub fn polices_petites(&self) -> (egui::FontDefinitions, f32) {
+        let a = &self.hab.apparence;
+        let mut d = self.polices.clone();
+        let perso = a.police.as_deref().and_then(theme::perso::chemin_police).and_then(|p| std::fs::read(p).ok()).map(egui::FontData::from_owned);
+        theme::perso::ajuster_polices(&mut d, perso, a.taille_texte, a.taille_texte);
+        (d, self.k())
     }
 
     // ------------------------------------------------------------------ widget
@@ -737,6 +818,22 @@ impl App {
                 self.new_text = tr!("beurre demain 18h #courses !").into();
             }
             Ok("suggestions") => self.suggest_open = true,
+            Ok("masquees") => {
+                self.view = View::List(DEFAULT_LIST);
+                self.show_hidden = true;
+                self.sel = self.data.tasks.iter().find(|t| t.debut.is_some()).map(|t| t.id);
+                self.new_text = std::env::var("TACHES_SAISIE").unwrap_or_default();
+            }
+            Ok("corbeille") => self.view = View::Corbeille,
+            Ok("repeter") => {
+                self.view = View::Planned;
+                self.sel = self.data.tasks.iter().find(|t| t.repeat.is_some()).map(|t| t.id);
+                self.essai_menu = true;
+            }
+            Ok("saisie") => {
+                self.saisie_ouverte = true;
+                self.saisie_text = std::env::var("TACHES_SAISIE").unwrap_or_default();
+            }
             Ok("planifie") => self.view = View::Planned,
             // registre (maquette A) : Planifié, une tâche à étapes choisie, une saisie en cours
             Ok("registre") | Ok("widget") => {
@@ -886,15 +983,9 @@ impl App {
         match a {
             Act::Select(id) => self.sel = Some(id),
             Act::Toggle(id) => {
-                let was = self.data.get(id).is_some_and(|t| t.is_done());
                 if let Some(s) = self.data.toggle(id, n) {
                     self.ding(s);
                     self.anim.push((id, instant()));
-                    if self.data.get(id).is_some_and(|t| t.is_done()) {
-                        self.last_done = Some((id, Instant::now()));
-                    }
-                } else if was {
-                    self.last_done = None;
                 }
                 self.touch();
             }
@@ -929,13 +1020,27 @@ impl App {
                 if let Some(titre) = self.data.get(id).map(|t| t.title.clone()) {
                     self.data.remove_task(id, n);
                     self.toasts.info(tr!("« {t} » supprimée — Ctrl+Z pour annuler", t = titre));
-                    self.deleted = Some(id);
                     if self.sel == Some(id) {
                         self.sel = None;
                     }
                     if let Some(p) = self.pomo.as_mut().filter(|p| p.task == Some(id)) {
                         p.task = None;
                     }
+                    self.touch();
+                }
+            }
+            Act::Sauter(id) => {
+                match self.data.sauter(id, n) {
+                    Some(d) => self.toasts.info(tr!("Prochaine fois : {d}", d = nlp::describe(d, None, self.today))),
+                    None => self.toasts.info(tr!("C'était la dernière fois")),
+                }
+                self.detail_for = None;
+                self.touch();
+            }
+            Act::Restaurer(id) => {
+                if self.data.restaurer(id) {
+                    let titre = self.data.get(id).map(|t| t.title.clone()).or(self.data.list(id).map(|l| l.name.clone())).unwrap_or_default();
+                    self.toasts.ok(tr!("« {t} » restaurée", t = titre));
                     self.touch();
                 }
             }
@@ -968,22 +1073,29 @@ impl App {
         }
     }
 
-    fn undo(&mut self) {
-        if let Some(id) = self.deleted.take().filter(|id| self.data.restaurer(*id)) {
-            let titre = self.data.get(id).map_or(String::new(), |t| t.title.clone());
-            self.toasts.ok(tr!("« {t} » restaurée", t = titre));
-            self.sel = Some(id);
-            self.touch();
-        } else if let Some((id, at)) = self.last_done.take() {
-            if at.elapsed().as_secs() < 30 && self.data.get(id).is_some_and(|t| t.is_done()) {
-                self.apply(Act::Toggle(id));
-            }
-        } else if let Some(id) = self.sel {
-            // dernier palier d'un compteur en cours
-            if self.data.get(id).is_some_and(|t| t.target > 0 && t.count > 0) {
-                self.apply(Act::Back(id));
-            }
+    /// Ctrl+Z, Ctrl+Maj+Z : annule la dernière action, quelle qu'elle soit, ou la refait.
+    fn undo(&mut self, refaire: bool) {
+        self.noter();
+        let Some(f) = self.hist.reculer(&mut self.data, refaire) else {
+            self.toasts.info(if refaire { tr!("Rien à refaire") } else { tr!("Rien à annuler") });
+            return;
+        };
+        self.touch();
+        self.hist_gen = self.generation; // l'annulation n'est pas une action de plus
+        self.detail_for = None;
+        self.toasts.info(match (f.nombre, refaire) {
+            (0 | 1, false) => tr!("Annulé : « {t} »", t = f.titre),
+            (0 | 1, true) => tr!("Refait : « {t} »", t = f.titre),
+            (n, false) => tr!("Annulé : {n} tâche|Annulé : {n} tâches", n = n),
+            (n, true) => tr!("Refait : {n} tâche|Refait : {n} tâches", n = n),
+        });
+        if self.sel.is_some() || f.nombre == 1 {
+            self.sel = f.tache;
         }
+        if let View::List(l) = self.view
+            && self.data.list(l).is_none() {
+                self.set_view(View::List(DEFAULT_LIST));
+            }
     }
 
     fn drop_on(&mut self, target: View, id: u64) {
@@ -1015,7 +1127,7 @@ impl App {
                 }
                 return;
             }
-            View::Search => {}
+            View::Search | View::Corbeille => {}
         }
         if let Some(t) = self.data.get_mut(id) {
             t.touched = n;
@@ -1049,14 +1161,31 @@ impl App {
 
     // ------------------------------------------------------------------ vues
 
-    fn matches(&self, t: &Task, v: View) -> bool {
+    /// La tâche est de cette vue, masquée ou non.
+    fn de_la_vue(&self, t: &Task, v: View) -> bool {
         match v {
             View::MyDay => t.in_my_day(self.today),
             View::Important => t.important,
             View::Planned => t.due.is_some() || t.remind.is_some(),
             View::List(id) => t.list == id,
-            View::Search | View::Pomodoro => false,
+            View::Search | View::Pomodoro | View::Corbeille => false,
         }
+    }
+
+    /// Et elle s'y montre : sa date de début est passée. Mise exprès dans Ma journée, elle y est.
+    fn matches(&self, t: &Task, v: View) -> bool {
+        self.de_la_vue(t, v) && (v == View::MyDay || !t.masquee(self.today))
+    }
+
+    /// Tâches de la vue dont la date de début n'est pas arrivée, la plus proche d'abord.
+    fn masquees(&self) -> Vec<u64> {
+        let v = self.view;
+        if v == View::MyDay {
+            return Vec::new();
+        }
+        let mut m: Vec<&Task> = self.data.tasks.iter().filter(|t| t.masquee(self.today) && self.de_la_vue(t, v)).collect();
+        m.sort_by_key(|t| (t.debut, -t.order));
+        m.iter().map(|t| t.id).collect()
     }
 
     fn count(&self, v: View) -> usize {
@@ -1119,6 +1248,7 @@ impl App {
             View::List(id) => self.data.list_name(id).to_string(),
             View::Search => tr!("Recherche").into(),
             View::Pomodoro => tr!("Pomodoro").into(),
+            View::Corbeille => tr!("Corbeille").into(),
         }
     }
 
@@ -1128,6 +1258,7 @@ impl App {
         let sel = self.sel.is_some();
         let mut c = vec![
             Command::new("new", tr!("Nouvelle tâche")).group(tr!("Tâches")).keys("Ctrl+N").icon(Icon::Plus),
+            Command::new("saisie", tr!("Saisie rapide (partout)")).group(tr!("Tâches")).keys(&self.data.settings.saisie_touche).icon(Icon::Plus),
             Command::new("toggle", tr!("Cocher / décocher (compteur : +1)")).group(tr!("Tâches")).keys("Espace").icon(Icon::Check).enabled(sel),
             Command::new("back", tr!("Compteur : -1")).group(tr!("Tâches")).keys("Maj+Espace").enabled(sel),
             Command::new("myday", tr!("Ajouter à / retirer de Ma journée")).group(tr!("Tâches")).keys("Ctrl+D").icon(Icon::Sun).enabled(sel),
@@ -1135,7 +1266,9 @@ impl App {
             Command::new("due", tr!("Échéance…")).group(tr!("Tâches")).keys("Ctrl+T").icon(Icon::Clock).enabled(sel),
             Command::new("edit", tr!("Modifier le titre")).group(tr!("Tâches")).keys("Entrée").icon(Icon::Edit).enabled(sel),
             Command::new("delete", tr!("Supprimer la tâche")).group(tr!("Tâches")).keys("Suppr").icon(Icon::Trash).enabled(sel),
-            Command::new("undo", tr!("Annuler (coche, suppression, palier)")).group(tr!("Tâches")).keys("Ctrl+Z").icon(Icon::Undo),
+            Command::new("sauter", tr!("Sauter cette fois (tâche répétée)")).group(tr!("Tâches")).enabled(self.sel.and_then(|i| self.data.get(i)).is_some_and(|t| t.repeat.is_some() && !t.is_done())),
+            Command::new("undo", tr!("Annuler la dernière action")).group(tr!("Tâches")).keys("Ctrl+Z").icon(Icon::Undo).enabled(self.hist.peut(false) || self.hist_gen != self.generation),
+            Command::new("redo", tr!("Refaire")).group(tr!("Tâches")).keys("Ctrl+Maj+Z").enabled(self.hist.peut(true)),
             Command::new("up", tr!("Monter la tâche")).group(tr!("Tâches")).keys("Alt+↑").icon(Icon::ArrowUp).enabled(sel && matches!(self.view, View::List(_))),
             Command::new("down", tr!("Descendre la tâche")).group(tr!("Tâches")).keys("Alt+↓").icon(Icon::ArrowDown).enabled(sel && matches!(self.view, View::List(_))),
             Command::new("nav", tr!("Tâche précédente / suivante")).group(tr!("Tâches")).keys("↑ ↓"),
@@ -1157,6 +1290,11 @@ impl App {
             Command::new("newlist", tr!("Nouvelle liste")).group(tr!("Listes")).keys("Ctrl+Maj+N").icon(Icon::Plus),
             Command::new("rename", tr!("Renommer la liste")).group(tr!("Listes")).keys("F2").icon(Icon::Edit).enabled(matches!(self.view, View::List(id) if id != DEFAULT_LIST)),
             Command::new("dellist", tr!("Supprimer la liste")).group(tr!("Listes")).icon(Icon::Trash).enabled(matches!(self.view, View::List(id) if id != DEFAULT_LIST)),
+            Command::new("v:corbeille", tr!("Corbeille")).group(tr!("Listes")).icon(Icon::Trash),
+            Command::new("exp:md", tr!("Exporter en {f}", f = "Markdown")).group(tr!("Données")).icon(Icon::Save),
+            Command::new("exp:csv", tr!("Exporter en {f}", f = "CSV")).group(tr!("Données")).icon(Icon::Save),
+            Command::new("exp:txt", tr!("Exporter en {f}", f = tr!("texte"))).group(tr!("Données")).icon(Icon::Save),
+            Command::new("sauvegardes", tr!("Ouvrir les sauvegardes")).group(tr!("Données")).icon(Icon::Folder),
             Command::new("settings", tr!("Réglages")).group(tr!("Réglages")).keys("Ctrl+,").icon(Icon::Settings),
             Command::new("theme", tr!("Thème clair / sombre")).group(tr!("Réglages")).icon(if self.pal.dark { Icon::Sun } else { Icon::Moon }),
             Command::new("widget", if self.data.settings.widget { tr!("Widget : masquer") } else { tr!("Widget : afficher") }).group(tr!("Pomodoro")).keys(&self.data.settings.widget_touche).icon(Icon::Clock),
@@ -1184,6 +1322,7 @@ impl App {
         let sel = self.sel;
         match id {
             "new" => self.focus_new = true,
+            "saisie" => self.saisie_ouverte = true,
             "toggle" if self.view == View::Pomodoro => self.pomo_play_pause(),
             "toggle" => sel.into_iter().for_each(|i| self.apply(Act::Toggle(i))),
             "back" => sel.into_iter().for_each(|i| self.apply(Act::Back(i))),
@@ -1192,7 +1331,19 @@ impl App {
             "delete" => sel.into_iter().for_each(|i| self.apply(Act::Delete(i))),
             "due" => self.focus_due = true,
             "edit" => self.focus_title = true,
-            "undo" => self.undo(),
+            "undo" => self.undo(false),
+            "redo" => self.undo(true),
+            "sauter" => sel.into_iter().for_each(|i| self.apply(Act::Sauter(i))),
+            "v:corbeille" => self.set_view(View::Corbeille),
+            "exp:md" | "exp:csv" | "exp:txt" => self.exporter(&id[4..]),
+            "sauvegardes" => {
+                let d = crate::export::dossier(&self.path);
+                if d.is_dir() {
+                    montrer_dossier(&d, false);
+                } else {
+                    self.toasts.info(tr!("Pas encore de sauvegarde : la première se fait demain"));
+                }
+            }
             "up" | "down" => self.nudge(id == "up"),
             "pomodoro" => self.pomodoro_toggle(),
             "dodo" => self.dodo(),
@@ -1280,6 +1431,20 @@ impl App {
         }
     }
 
+    /// Écrit l'export dans le dossier Documents et le montre dans l'explorateur.
+    fn exporter(&mut self, ext: &str) {
+        let Some(f) = crate::export::Format::lire(ext) else { return };
+        let dir = if socle::testmode::enabled() { None } else { documents() }.unwrap_or_else(|| self.path.with_file_name("export"));
+        let p = dir.join(format!("Tasks {}.{ext}", now().format("%Y-%m-%d %Hh%M")));
+        match socle::paths::write_atomic(&p, crate::export::exporter(&self.data, f, self.today).as_bytes()) {
+            Ok(()) => {
+                self.toasts.ok(tr!("Exporté : {p}", p = p.display()));
+                montrer_dossier(&p, true);
+            }
+            Err(e) => self.toasts.error(tr!("Export impossible : {e}", e = e)),
+        }
+    }
+
     /// Alt+↑ / Alt+↓ : déplace la tâche sélectionnée dans sa liste.
     fn nudge(&mut self, up: bool) {
         // dans les vues mélangées, passer devant une voisine changerait la tâche de liste
@@ -1304,9 +1469,15 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        // champ d'ajout vide : il n'a rien à annuler lui-même, Ctrl+Z est pour l'appli
+        let annulable = !typing || (self.new_text.is_empty() && ctx.memory(|m| m.has_focus(egui::Id::unique("ajout"))));
         let mut run: Option<&str> = None;
         ctx.input_mut(|i| {
-            if i.consume_key(ctrl_shift, Key::N) {
+            if annulable && (i.consume_key(ctrl_shift, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y)) {
+                run = Some("redo");
+            } else if annulable && i.consume_key(Modifiers::COMMAND, Key::Z) {
+                run = Some("undo");
+            } else if i.consume_key(ctrl_shift, Key::N) {
                 run = Some("newlist");
             } else if i.consume_key(Modifiers::COMMAND, Key::N) {
                 run = Some("new");
@@ -1328,8 +1499,6 @@ impl App {
                 run = Some("star");
             } else if i.consume_key(Modifiers::COMMAND, Key::T) {
                 run = Some("due");
-            } else if !typing && i.consume_key(Modifiers::COMMAND, Key::Z) {
-                run = Some("undo");
             }
         });
         if let Some(r) = run {
@@ -1463,6 +1632,29 @@ fn k_mods_plain(m: Modifiers) -> bool {
     !m.ctrl && !m.alt && !m.command
 }
 
+/// Dossier Documents de l'utilisateur, même déplacé.
+fn documents() -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        let ok = SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut p) == 0 && !p.is_null();
+        let d = ok.then(|| {
+            let n = (0..).take_while(|i| *p.add(*i) != 0).count();
+            PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)))
+        });
+        windows_sys::Win32::System::Com::CoTaskMemFree(p.cast());
+        d
+    }
+}
+
+/// Ouvre un dossier, ou montre un fichier dans le sien. Rien en mode test.
+fn montrer_dossier(p: &std::path::Path, fichier: bool) {
+    use std::os::windows::process::CommandExt;
+    if !socle::testmode::enabled() {
+        let _ = std::process::Command::new("explorer.exe").raw_arg(format!("{}\"{}\"", if fichier { "/select," } else { "" }, p.display())).spawn();
+    }
+}
+
 pub fn fmt_spent(secs: u64) -> String {
     let m = secs / 60;
     if m >= 60 { tr!("{h} h {m}", h = m / 60, m = format!("{:02}", m % 60)) } else { tr!("{n} min", n = m) }
@@ -1574,14 +1766,32 @@ mod tests {
     fn supprimer_et_annuler() {
         let mut a = app("annuler");
         let id = a.add_parsed("x", View::MyDay).unwrap();
+        a.noter();
         a.apply(Act::Delete(id));
-        assert!(a.data.get(id).is_none());
-        a.undo();
-        assert!(a.data.get(id).is_some());
+        assert!(a.data.get(id).is_none() && a.data.corbeille.len() == 1);
+        a.undo(false);
+        assert!(a.data.get(id).is_some() && a.data.corbeille.is_empty());
         a.apply(Act::Toggle(id));
-        assert!(a.data.get(id).unwrap().is_done());
-        a.undo();
+        a.noter();
+        a.apply(Act::Star(id));
+        a.undo(false);
+        assert!(a.data.get(id).unwrap().is_done() && !a.data.get(id).unwrap().important);
+        a.undo(false);
         assert!(!a.data.get(id).unwrap().is_done());
+        // un rappel notifié ou minuit n'efface pas ce qu'on peut refaire, et ne s'annule pas
+        a.data.get_mut(id).unwrap().remind = Some(now() - CDur::hours(1));
+        a.touch();
+        a.noter();
+        a.tick();
+        assert!(a.data.get(id).unwrap().reminded);
+        a.undo(false);
+        assert!(a.data.get(id).unwrap().remind.is_none());
+        // la suppression depuis la corbeille vidée ne gêne pas les étapes d'avant
+        a.undo(false);
+        assert!(a.data.tasks.is_empty());
+        a.undo(false); // rien de plus
+        a.undo(true);
+        assert!(a.data.get(id).is_some());
     }
 
     #[test]
@@ -1662,6 +1872,72 @@ mod tests {
         o.textures_delta.clear();
     }
 
+    #[test]
+    fn rappels_actionnables_et_rattrapage() {
+        let mut a = app("rappels");
+        let n = now();
+        let ids: Vec<u64> = ["un", "deux", "trois", "quatre"].iter().map(|t| a.add_parsed(t, View::List(DEFAULT_LIST)).unwrap()).collect();
+        for (i, id) in ids.iter().enumerate() {
+            // échus pendant la veille ou l'appli fermée, de 1 h à 4 h plus tôt
+            let t = a.data.get_mut(*id).unwrap();
+            (t.remind, t.due) = (Some(n - CDur::hours(1 + i as i64)), Some(n.date()));
+        }
+        a.tick();
+        assert_eq!(a.data.rappels, ids, "tous rattrapés d'un coup");
+        a.tick();
+        assert_eq!(a.data.rappels, ids, "une seule fois chacun");
+        for (i, id) in ids.iter().enumerate() {
+            a.rappel_action(*id, i);
+        }
+        assert!(a.data.rappels.is_empty() && a.data.get(ids[0]).unwrap().is_done());
+        let dans = |id: u64| (a.data.get(id).unwrap().remind.unwrap() - n).num_minutes();
+        assert!((9..=10).contains(&dans(ids[1])) && (59..=60).contains(&dans(ids[2])));
+        let q = a.data.get(ids[3]).unwrap();
+        assert_eq!((q.due, q.remind.map(|r| r.date()), q.reminded), (Some(n.date() + CDur::days(1)), Some(n.date() + CDur::days(1)), false));
+        // supprimée pendant que son rappel attend : il part avec elle
+        a.data.get_mut(ids[1]).unwrap().remind = Some(n - CDur::minutes(1));
+        a.tick();
+        assert_eq!(a.data.rappels, [ids[1]]);
+        a.apply(Act::Delete(ids[1]));
+        a.tick();
+        assert!(a.data.rappels.is_empty());
+    }
+
+    /// Les deux petites fenêtres, dessinées sans fenêtre : Entrée ajoute et ferme, Échap ferme.
+    #[test]
+    fn petites_fenetres_sans_fenetre() {
+        let mut a = app("petites");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        let image = |a: &mut App, events: Vec<egui::Event>, rappels: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(620.0, 90.0))), events, focused: true, ..Default::default() };
+            let mut h = 0.0;
+            vide(ctx.run_ui(input, |ui| h = if rappels { a.rappels_ui(ui) } else { a.saisie_ui(ui) }));
+            h
+        };
+        let touche = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        a.new_text = "brouillon".into();
+        a.saisie_ouverte = true;
+        let h = image(&mut a, vec![], false);
+        image(&mut a, vec![], false);
+        assert_eq!(image(&mut a, vec![egui::Event::Text("lait demain #courses".into())], false), h, "hauteur fixe");
+        image(&mut a, touche(Key::Enter), false);
+        assert!(!a.saisie_ouverte && a.data.tasks[0].title == "lait" && a.data.tasks[0].due.is_some());
+        assert_eq!((a.new_text.as_str(), a.saisie_text.as_str()), ("brouillon", ""), "le champ principal n'a pas bougé");
+        a.saisie_ouverte = true;
+        image(&mut a, touche(Key::Escape), false);
+        assert!(!a.saisie_ouverte);
+        // sept rappels : cinq montrés, la hauteur ne grandit plus
+        let mut hauteurs = vec![];
+        for i in 0..7 {
+            let id = a.add_parsed(&format!("r{i}"), View::MyDay).unwrap();
+            a.data.get_mut(id).unwrap().remind = Some(now() - CDur::hours(30 * i));
+            a.tick();
+            hauteurs.push(image(&mut a, vec![], true));
+        }
+        assert!(hauteurs[1] > hauteurs[0] && hauteurs[6] == hauteurs[5], "{hauteurs:?}");
+    }
+
     /// Une image complète de l'interface, sans fenêtre : pas de panique, rendu rapide.
     #[test]
     fn rendu_sans_fenetre() {
@@ -1670,13 +1946,18 @@ mod tests {
             a.add_parsed(&format!("tâche {i} demain #liste{}", i % 5), View::MyDay);
         }
         let id = a.data.tasks[3].id;
+        let (x, l) = (a.data.tasks[5].id, a.data.tasks[6].list);
+        a.data.remove_task(x, now());
+        a.data.remove_list(l, now());
+        a.data.tasks[4].debut = Some(a.today + CDur::days(9));
+        a.show_hidden = true;
         a.data.get_mut(id).unwrap().steps = vec![Step { title: "a".into(), done: true }, Step { title: "b".into(), done: false }];
         a.data.get_mut(id).unwrap().sequential = true;
         a.sel = Some(id);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))), ..Default::default() };
         a.pomo_start(Some(id));
-        for v in [View::MyDay, View::Planned, View::Important, View::List(DEFAULT_LIST), View::Search, View::Pomodoro] {
+        for v in [View::MyDay, View::Planned, View::Important, View::List(DEFAULT_LIST), View::Search, View::Pomodoro, View::Corbeille] {
             a.view = v;
             a.query = "tâche 1".into();
             vide(ctx.run_ui(input(), |ui| a.frame(ui)));

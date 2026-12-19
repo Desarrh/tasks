@@ -21,7 +21,15 @@ Ajouter à / retirer de Ma journée = Add to or remove from My Day
 Échéance… = Due date…
 Modifier le titre = Edit title
 Supprimer la tâche = Delete task
-Annuler (coche, suppression, palier) = Undo (check, delete, counter)
+Annuler la dernière action = Undo the last action
+Refaire = Redo
+Sauter cette fois (tâche répétée) = Skip this time (recurring task)
+Saisie rapide (partout) = Quick add (anywhere)
+Exporter en {f} = Export to {f}
+texte = text
+Ouvrir les sauvegardes = Open the backups
+Données = Data
+Corbeille = Trash
 Monter la tâche = Move task up
 Descendre la tâche = Move task down
 Tâche précédente / suivante = Previous or next task
@@ -207,14 +215,14 @@ Essayer = Test
 POMODORO (MINUTES) = POMODORO (MINUTES)
 Longue pause tous les = Long break every
 cycles = rounds
-Notifications de rappel (discrètes, sans son) = Reminder notifications (silent)
+Rappels à l'écran (discrets, sans son) = On-screen reminders (silent)
 Proposer les suggestions de Ma journée chaque matin = Show My Day suggestions every morning
 Démarrer avec Windows (dans la zone de notification) = Start with Windows (in the notification area)
 Tasks {v} · socle {s} · données : {p} = Tasks {v} · socle {s} · data: {p}
 
 # --- Suppression d'une liste ---
 Supprimer la liste « {l} » ? = Delete the list “{l}”?
-{n} tâche sera supprimée définitivement.|{n} tâches seront supprimées définitivement. = {n} task will be permanently deleted.|{n} tasks will be permanently deleted.
+{n} tâche ira à la corbeille avec elle.|{n} tâches iront à la corbeille avec elle. = {n} task will go to the trash with it.|{n} tasks will go to the trash with it.
 Supprimer = Delete
 Annuler = Cancel
 
@@ -360,3 +368,45 @@ nombre attendu : {s} = expected a number: {s}
 format inconnu (md, csv ou txt) : {s} = unknown format (md, csv or txt): {s}
 liste introuvable : {l} = list not found: {l}
 Tasks ne répond pas = Tasks is not responding
+
+# --- Date de début, corbeille, annulation ---
+Début = Start
+visible tout de suite = visible right away
+Visible tout de suite = Visible right away
+Masquer jusqu'au… = Hide until…
+Jour de l'échéance = On the due date
+masquée jusqu'au {d} = hidden until {d}
+Masquée jusqu'au {d} = Hidden until {d}
+masquée jusque-là = hidden until then
+{a}  Masquées ({k}) = {a}  Hidden ({k})
+Leur date de début n'est pas encore là = Their start date has not come yet
+Vider = Empty
+Corbeille vidée — Ctrl+Z pour annuler = Trash emptied — Ctrl+Z to undo
+La corbeille est vide. = The trash is empty.
+Gardé {n} jours = Kept for {n} days
+Supprimée = Deleted
+Restaurer = Restore
+Rien à annuler = Nothing to undo
+Rien à refaire = Nothing to redo
+Annulé : « {t} » = Undone: “{t}”
+Refait : « {t} » = Redone: “{t}”
+Annulé : {n} tâche|Annulé : {n} tâches = Undone: {n} task|Undone: {n} tasks
+Refait : {n} tâche|Refait : {n} tâches = Redone: {n} task|Redone: {n} tasks
+Exporté : {p} = Exported: {p}
+Export impossible : {e} = Couldn't export: {e}
+Pas encore de sauvegarde : la première se fait demain = No backup yet: the first one is made tomorrow
+
+# --- Séries ---
+Sauter cette fois = Skip this time
+Prochaine fois : {d} = Next time: {d}
+C'était la dernière fois = That was the last time
+En pause jusqu'au = Paused until
+lundi, le 12, 3 déc… = Monday, the 12th, Dec 3…
+Compter depuis le jour où je coche = Count from the day I check it
+
+# --- Saisie rapide et rappels ---
+Saisie rapide = Quick add
+Rappels = Reminders
+10 min = 10 min
+1 h = 1 h
++ {n} autre|+ {n} autres = + {n} more|+ {n} more

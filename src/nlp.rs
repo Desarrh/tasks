@@ -19,6 +19,7 @@ pub enum Kind {
 pub struct Parsed {
     pub title: String,                 // saisie sans les jetons reconnus
     pub due: Option<NaiveDate>,
+    pub debut: Option<NaiveDate>,      // « à partir du 3 janvier » : masquée jusque-là
     pub remind: Option<NaiveDateTime>, // seulement si une heure a été donnée
     pub list: Option<String>,
     pub important: bool,
@@ -44,6 +45,7 @@ enum Hit {
     Count(u32),
     Repeat(Recur),
     Until(NaiveDate),
+    Debut(NaiveDate),
 }
 
 fn norm(w: &str) -> String {
@@ -473,9 +475,33 @@ fn until_at(t: &[Tok], i: usize, today: NaiveDate, en: bool) -> Option<(usize, N
     date_core(t, i + 1, today, true, en).map(|(n, d)| (n + 1, d))
 }
 
+// « à partir du 3 janvier », « masquer jusqu'à lundi », « starting Jan 3 » : (mots, date).
+fn debut_at(t: &[Tok], i: usize, now: NaiveDateTime, en: bool) -> Option<(usize, NaiveDate)> {
+    let w = |k: usize| t.get(i + k).map_or("", |x| x.n.as_str());
+    let k = match (w(0), w(1), w(2)) {
+        ("a", "partir", "du" | "de") => 3,
+        ("masquer" | "masquee" | "cacher" | "cachee", "jusqu'au" | "jusqu'a", _) => 2,
+        ("starting", ..) if en => 1,
+        ("hide" | "hidden", "until", _) if en => 2,
+        _ => return None,
+    };
+    t.get(i + k)?;
+    // « du 15 » : le jour seul suffit, comme après « le »
+    if let Some((n, d)) = date_core(t, i + k, now.date(), w(k - 1) == "du" || w(k - 1) == "jusqu'au", en) {
+        return Some((k + n, d));
+    }
+    match step(t, i + k, now, en, false)? {
+        (n, Hit::Date(d)) => Some((k + n, d)),
+        _ => None,
+    }
+}
+
 // Essaie de reconnaître un groupe de mots à la position i : (nombre de mots, effet).
 // `rep` : la saisie contient une récurrence (« jusqu'au » n'a de sens qu'avec elle).
 fn step(t: &[Tok], i: usize, now: NaiveDateTime, en: bool, rep: bool) -> Option<(usize, Hit)> {
+    if let Some((n, d)) = debut_at(t, i, now, en) {
+        return Some((n, Hit::Debut(d)));
+    }
     if let Some((n, r)) = step_repeat(t, i, false).or_else(|| step_repeat(t, i, en).filter(|_| en)) {
         return Some((n, Hit::Repeat(r)));
     }
@@ -618,6 +644,10 @@ fn parse_in(input: &str, now: NaiveDateTime, en: bool) -> Parsed {
                 until.get_or_insert(d);
                 Kind::Repeat
             }
+            Hit::Debut(d) => {
+                p.debut.get_or_insert(d);
+                Kind::Date
+            }
         };
         let last = &t[i + n - 1];
         p.spans.push((t[i].s..last.s + last.o.len(), kind));
@@ -628,8 +658,9 @@ fn parse_in(input: &str, now: NaiveDateTime, en: bool) -> Parsed {
     if let Some(r) = p.repeat.as_mut() {
         r.until = until;
         if p.due.is_none() {
-            let today = now.date();
-            let passed = time.is_some_and(|h| !forced && h <= now.time());
+            // « tous les lundis à partir du 4 janvier » : la première à partir de ce jour
+            let today = now.date().max(p.debut.unwrap_or_default());
+            let passed = today == now.date() && time.is_some_and(|h| !forced && h <= now.time());
             p.due = r.first_from(today).filter(|d| !(passed && *d == today)).or_else(|| r.next_after(today, today));
         }
         match p.due {
@@ -1124,6 +1155,28 @@ mod tests {
         let r = p("pilule tous les 2 jours après manger");
         assert_eq!((r.title.as_str(), r.repeat.map(|r| r.apres)), ("pilule après manger", Some(false)));
         assert!(!p("sport tous les lundis après avoir coché").repeat.unwrap().apres);
+    }
+
+    #[test]
+    fn date_de_debut() {
+        for (en, s, titre, debut, due) in [
+            (false, "pneus à partir du 3 janvier", "pneus", da(2027, 1, 3), None),
+            (false, "pneus à partir du 15", "pneus", da(2026, 12, 15), None),
+            (false, "pneus à partir de lundi", "pneus", da(2026, 11, 30), None),
+            (false, "impôts le 12 mai masquer jusqu'au 1/04", "impôts", da(2027, 4, 1), Some(da(2027, 5, 12))),
+            (false, "cours tous les lundis à partir du 4 janvier", "cours", da(2027, 1, 4), Some(da(2027, 1, 4))),
+            (false, "cours tous les mardis à partir du 4 janvier", "cours", da(2027, 1, 4), Some(da(2027, 1, 5))),
+            (true, "tyres starting Jan 3", "tyres", da(2027, 1, 3), None),
+            (true, "tyres starting on monday", "tyres", da(2026, 11, 30), None),
+            (true, "taxes May 12 hide until April 1", "taxes", da(2027, 4, 1), Some(da(2027, 5, 12))),
+        ] {
+            let r = parse_in(s, now(), en);
+            assert_eq!((r.title.as_str(), r.debut, r.due), (titre, Some(debut), due), "{s}");
+        }
+        for s in ["à partir", "à partir de là", "partir lundi", "masquer la fenêtre", "cacher jusqu'à"] {
+            assert_eq!(p(s).debut, None, "{s}");
+        }
+        assert_eq!(parse_in("hide until", now(), true).debut, None);
     }
 
     #[test]

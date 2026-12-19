@@ -5,8 +5,10 @@ mod app;
 mod capture;
 mod cli;
 mod export;
+mod historique;
 mod model;
 mod nlp;
+mod petite;
 mod recur;
 mod sound;
 mod tray;
@@ -44,12 +46,15 @@ enum UserEvent {
     Quitter,
     /// la mise à jour a changé d'état (installation finie ou échouée), même fenêtre cachée
     MajReveil,
+    /// une petite fenêtre (saisie rapide, rappels) demande une image
+    Petite(petite::Genre),
 }
 
 struct Runner {
     ctx: egui::Context,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     gfx: Option<Gfx>,
+    petites: Vec<petite::Petite>,
     app: Option<app::App>,
     next_repaint: Option<Instant>,
     visible: bool,
@@ -63,6 +68,8 @@ struct Runner {
     confirme: bool,
     /// prochaine recherche de mise à jour fenêtre cachée
     maj_cache: Instant,
+    /// rappels déjà dessinés dans leur petite fenêtre
+    rappels_vus: Vec<u64>,
     /// un échec d'installation a déjà été annoncé
     echec_dit: bool,
     /// première image à vide faite (egui n'a pas de polices avant) ; ses textures attendent la première vraie image
@@ -189,6 +196,50 @@ impl Runner {
         }
     }
 
+    /// Ouvre ou ferme la saisie rapide et les rappels, selon ce que veut l'appli. Vrai : des
+    /// rappels attendent la fin d'un plein écran.
+    fn petites(&mut self, el: &ActiveEventLoop) -> bool {
+        let Some(a) = self.app.as_ref() else { return false };
+        // règle n° 0 : en essai, seulement si on le demande (et alors invisibles)
+        let test = socle::testmode::enabled();
+        let mut attend = false;
+        for (genre, voulue) in [(petite::Genre::Saisie, a.saisie_ouverte), (petite::Genre::Rappels, !a.data.rappels.is_empty() && (!test || std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "rappels")))] {
+            let i = self.petites.iter().position(|p| p.genre == genre);
+            match (i, voulue) {
+                (Some(i), false) => {
+                    self.petites.remove(i);
+                }
+                // un jeu ou une vidéo en plein écran : les rappels attendent la fin
+                (None, true) if genre == petite::Genre::Rappels && !test && widget::plein_ecran(std::ptr::null_mut()) => attend = true,
+                (None, true) => {
+                    let (polices, k) = a.polices_petites();
+                    if let Some(p) = petite::Petite::new(el, genre, polices, k, self.proxy.clone()) {
+                        p.montrer();
+                        self.petites.push(p);
+                    }
+                }
+                (Some(_), true) if genre == petite::Genre::Rappels && self.rappels_vus != a.data.rappels => self.petites.iter().filter(|p| p.genre == genre).for_each(|p| p.window.request_redraw()),
+                _ => {}
+            }
+        }
+        if self.rappels_vus != a.data.rappels {
+            self.rappels_vus.clone_from(&a.data.rappels);
+        }
+        attend
+    }
+
+    fn peindre_petite(&mut self, i: usize) {
+        let (Some(p), Some(a)) = (self.petites.get_mut(i), self.app.as_mut()) else { return };
+        let genre = p.genre;
+        // essais : `TACHES_CAPTURE_PETITE=fichier.png` écrit l'image puis quitte
+        let capture = std::env::var_os("TACHES_CAPTURE_PETITE").filter(|_| socle::testmode::enabled()).map(PathBuf::from);
+        p.peindre(a.pal_petite(), capture.as_deref(), |ui| if genre == petite::Genre::Saisie { a.saisie_ui(ui) } else { a.rappels_ui(ui) });
+        if capture.is_some_and(|c| c.exists()) {
+            std::process::exit(0);
+        }
+        self.redraw(); // la fenêtre principale montre la même tâche
+    }
+
     /// Applique ce que l'app a demandé (cacher, quitter, titre).
     fn after(&mut self) {
         let Some(app) = self.app.as_mut() else { return };
@@ -198,6 +249,9 @@ impl Runner {
         }
         if out.hide {
             self.hide();
+        }
+        if out.montrer {
+            self.show();
         }
         if let (Some(g), Some(a)) = (&self.gfx, &self.app)
             && a.title != self.title {
@@ -303,6 +357,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         }
         if !test {
             tray::autostart(a.data.settings.demarrage_windows);
+            tray::set_touche(&a.data.settings.saisie_touche);
         }
         a.on_args(&std::mem::take(&mut self.args));
         a.essai();
@@ -321,7 +376,19 @@ impl ApplicationHandler<UserEvent> for Runner {
         }
     }
 
-    fn window_event(&mut self, _el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(i) = self.petites.iter().position(|p| p.window.id() == id) {
+            if matches!(event, WindowEvent::RedrawRequested) {
+                self.peindre_petite(i);
+            } else if self.petites[i].evenement(&event)
+                && let Some(a) = self.app.as_mut() {
+                    match self.petites[i].genre {
+                        petite::Genre::Saisie => a.saisie_ouverte = false,
+                        petite::Genre::Rappels => a.data.rappels.clear(),
+                    }
+                }
+            return;
+        }
         let Some(gfx) = self.gfx.as_mut() else { return };
         let resp = gfx.egui.on_window_event(&gfx.window, &event);
         match event {
@@ -378,8 +445,19 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                 }
                 tray::Event::Quit => self.quit(),
+                tray::Event::Saisie => {
+                    if let Some(a) = self.app.as_mut() {
+                        a.saisie_ouverte = !a.saisie_ouverte;
+                    }
+                }
+                tray::Event::ToucheIndisponible => {
+                    if let Some(a) = self.app.as_mut() {
+                        a.saisie_prise = true;
+                    }
+                }
                 tray::Event::Reveil => {} // `about_to_wait` suit : rappels échus, jour suivant
             },
+            UserEvent::Petite(g) => self.petites.iter().filter(|p| p.genre == g).for_each(|p| p.window.request_redraw()),
             UserEvent::Quitter => self.quit(),
             UserEvent::MajReveil => {
                 if let Some(a) = self.app.as_mut() {
@@ -440,6 +518,10 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
         }
         self.after();
+        if self.petites(el) {
+            let t = Instant::now() + std::time::Duration::from_secs(20);
+            next = Some(next.map_or(t, |n| n.min(t)));
+        }
         if let Some(t) = self.next_repaint
             && t <= Instant::now() {
                 self.next_repaint = None;
@@ -576,7 +658,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, proxy, gfx: None, app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), echec_dit: false, amorce: None, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
+    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Vec::new(), echec_dit: false, amorce: None, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
     let _ = event_loop.run_app(&mut runner);
 }
 

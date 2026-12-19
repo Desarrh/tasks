@@ -1,8 +1,8 @@
 Tasks from the command line. No window ever opens.
 
 Read
-  --lister [ma-journee|retard|tout] [--liste <name>] [--chercher "<text>"] [--terminees] [--max 20] --json
-                                       list tasks: My Day, overdue or all; by list, search, completed
+  --lister [ma-journee|retard|tout] [--liste <name>] [--chercher "<text>"] [--terminees|--masquees] [--max 20] --json
+                                       list tasks: My Day, overdue or all; by list, search; completed, or hidden until later
   --montrer <id>                       everything about one task
   --listes                             list names
   --corbeille                          what was deleted (kept 30 days)
@@ -21,7 +21,7 @@ Change (add --json to get the resulting task back)
   --supprimer <id>   --restaurer <id>  delete, restore (kept 30 days)
 
 Options for --modifier and --ajouter
-  --titre (title)  --note  --liste (list)  --echeance (due)  --rappel (reminder)  --repeter (repeat)
+  --titre (title)  --note  --liste (list)  --echeance (due)  --debut (hidden until)  --rappel (reminder)  --repeter (repeat)
   --etape (adds a step)  --important yes|no  --ma-journee yes|no (My Day)  --compteur <number> (counter)
 
 Dates: 2027-01-15, "2027-01-15 09:30", or plain words: "tomorrow 6pm", "monday", "in 3 days"

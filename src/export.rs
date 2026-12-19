@@ -116,6 +116,9 @@ pub fn exporter(d: &Data, f: Format, jour: NaiveDate) -> String {
             if !repet.is_empty() {
                 suite.push(repet);
             }
+            if let Some(d) = t.debut {
+                suite.push(tr!("masquée jusqu'au {d}", d = d.to_string()));
+            }
             if t.target > 0 {
                 suite.push(format!("{}/{}", t.count, t.target));
             }

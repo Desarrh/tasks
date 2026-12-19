@@ -42,6 +42,8 @@ pub struct Task {
     pub note: String,
     pub important: bool,
     pub due: Option<NaiveDate>,
+    /// masquée jusqu'à ce jour (elle y apparaît)
+    pub debut: Option<NaiveDate>,
     pub remind: Option<NaiveDateTime>,
     /// rappel déjà notifié
     pub reminded: bool,
@@ -114,6 +116,8 @@ pub struct Settings {
     pub widget_fond: f32,
     pub widget_touche: String,
     pub widget_touche_main: String,
+    /// raccourci de la saisie rapide, depuis n'importe quelle appli
+    pub saisie_touche: String,
     /// masqué quand une appli est en plein écran
     pub widget_plein_ecran: bool,
     /// coin haut gauche en pixels ; None = coin bas droit de l'écran principal
@@ -138,6 +142,7 @@ impl Default for Settings {
             widget_fond: 0.7,
             widget_touche: "Ctrl+Alt+T".into(),
             widget_touche_main: "Ctrl+Alt+W".into(),
+            saisie_touche: "Ctrl+Alt+N".into(),
             widget_plein_ecran: true,
             widget_pos: None,
             maj: Default::default(),
@@ -160,11 +165,13 @@ pub struct Data {
     pub free_spent: u64,
     /// tâches et listes supprimées, la plus récente à la fin
     pub corbeille: Vec<Jetee>,
+    /// rappels notifiés qui attendent une réponse (gardés si l'appli est fermée)
+    pub rappels: Vec<u64>,
 }
 
 impl Default for Data {
     fn default() -> Self {
-        Data { version: DATA_VERSION, next_id: 2, lists: vec![List { id: DEFAULT_LIST, name: "Tâches".into(), icon: "maison".into() }], tasks: Vec::new(), settings: Settings::default(), suggested_on: None, free_spent: 0, corbeille: Vec::new() }
+        Data { version: DATA_VERSION, next_id: 2, lists: vec![List { id: DEFAULT_LIST, name: "Tâches".into(), icon: "maison".into() }], tasks: Vec::new(), settings: Settings::default(), suggested_on: None, free_spent: 0, corbeille: Vec::new(), rappels: Vec::new() }
     }
 }
 
@@ -216,12 +223,18 @@ impl Task {
     pub fn in_my_day(&self, today: NaiveDate) -> bool {
         self.my_day == Some(today)
     }
+    /// Sa date de début n'est pas encore là : montrée seulement à part, et dans la recherche.
+    pub fn masquee(&self, today: NaiveDate) -> bool {
+        !self.is_done() && self.debut.is_some_and(|d| d > today)
+    }
     pub fn steps_done(&self) -> usize {
         self.steps.iter().filter(|s| s.done).count()
     }
     /// Occurrence neuve au jour `due` : rappel à la même heure, étapes décochées, compteur à zéro.
     fn repartir(&mut self, due: NaiveDate) {
         self.done_at = None;
+        // « masquée jusqu'à 3 jours avant » : le même écart pour chaque occurrence
+        self.debut = self.debut.zip(self.due).map(|(b, d)| due - (d - b));
         self.due = Some(due);
         self.remind = self.remind.map(|r| due.and_time(r.time()));
         (self.reminded, self.my_day, self.repeat_day, self.spawned, self.period, self.count) = (false, None, None, None, None, 0);
@@ -334,6 +347,7 @@ impl Data {
         let id = self.add_task(list, &p.title, now);
         let t = self.get_mut(id)?;
         t.due = p.due;
+        t.debut = p.debut;
         t.remind = p.remind;
         t.important = p.important;
         if let Some(k) = p.target {
@@ -545,6 +559,11 @@ impl Data {
         out
     }
 
+    /// Rappel notifié, ni traité ni reporté.
+    pub fn rappel_en_attente(&self, id: u64) -> bool {
+        self.get(id).is_some_and(|t| t.reminded && t.remind.is_some() && !t.is_done())
+    }
+
     /// Prochain rappel à venir (pour réveiller la boucle juste à temps).
     pub fn next_reminder(&self) -> Option<NaiveDateTime> {
         self.tasks.iter().filter(|t| !t.reminded && !t.is_done()).filter_map(|t| t.remind).min()
@@ -554,12 +573,13 @@ impl Data {
     pub fn suggestions(&self, now: NaiveDateTime) -> Vec<(u64, Why)> {
         let today = now.date();
         let mut out: Vec<(u64, Why, i64)> = Vec::new();
-        for t in self.tasks.iter().filter(|t| !t.is_done() && !t.in_my_day(today)) {
+        for t in self.tasks.iter().filter(|t| !t.is_done() && !t.in_my_day(today) && !t.masquee(today)) {
             let why = match t.due {
                 Some(d) if d < today => Some(Why::EnRetard),
                 Some(d) if d == today => Some(Why::Aujourdhui),
                 _ if t.remind.is_some_and(|r| r.date() == today) => Some(Why::Aujourdhui),
-                _ if now - t.created < Duration::days(2) => Some(Why::Recente),
+                // ajoutée, ou apparue à sa date de début, depuis moins de deux jours
+                _ if now - t.created < Duration::days(2) || t.debut.is_some_and(|b| (today - b).num_days() < 2) => Some(Why::Recente),
                 _ if now - t.touched > Duration::days(14) => Some(Why::Oubliee),
                 _ => None,
             };
@@ -799,6 +819,22 @@ mod tests {
         assert_eq!((d.sauter(f, at(25, 8)), d.sauter(f, at(25, 8))), (Some(jour(26)), None));
         let x = d.add_task(DEFAULT_LIST, "x", at(25, 8));
         assert_eq!((d.sauter(x, at(25, 8)), d.pause(x, sam, at(25, 8))), (None, None));
+    }
+
+    #[test]
+    fn masquee_jusqu_au_debut() {
+        let mut d = Data::default();
+        let id = d.add_text("pneus à partir du 28/11/2026", DEFAULT_LIST, at(25, 8)).unwrap();
+        let t = d.get(id).unwrap();
+        assert_eq!((t.title.as_str(), t.debut, t.due), ("pneus", Some(at(28, 0).date()), None));
+        assert!(t.masquee(at(27, 0).date()) && !t.masquee(at(28, 0).date()));
+        assert!(d.suggestions(at(25, 9)).is_empty() && !d.suggestions(at(28, 9)).is_empty());
+        // série : chaque occurrence apparaît 2 jours avant son échéance
+        let s = d.add_text("loyer tous les lundis", DEFAULT_LIST, at(25, 8)).unwrap();
+        d.get_mut(s).unwrap().debut = Some(at(28, 0).date()); // échéance le 30
+        d.toggle(s, at(30, 8));
+        let n = d.get(d.get(s).unwrap().spawned.unwrap()).unwrap();
+        assert_eq!((n.due, n.debut), (NaiveDate::from_ymd_opt(2026, 12, 7), NaiveDate::from_ymd_opt(2026, 12, 5)));
     }
 
     #[test]

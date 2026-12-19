@@ -1,7 +1,7 @@
 Tasks en ligne de commande. Aucune fenêtre ne s'ouvre.
 
 Lire
-  --lister [ma-journee|retard|tout] [--liste <nom>] [--chercher "<texte>"] [--terminees] [--max 20] --json
+  --lister [ma-journee|retard|tout] [--liste <nom>] [--chercher "<texte>"] [--terminees|--masquees] [--max 20] --json
   --montrer <id>                       tout sur une tâche
   --listes                             noms des listes
   --corbeille                          ce qui a été supprimé (30 jours)
@@ -20,7 +20,7 @@ Modifier (ajouter --json pour recevoir la tâche obtenue)
   --supprimer <id>   --restaurer <id>  la corbeille garde 30 jours
 
 Options de --modifier et --ajouter
-  --titre  --note  --liste  --echeance  --rappel  --repeter  --etape (ajoute une étape)
+  --titre  --note  --liste  --echeance  --debut (masquée jusqu'à ce jour)  --rappel  --repeter  --etape (ajoute une étape)
   --important oui|non  --ma-journee oui|non  --compteur <nombre>
 
 Dates : 2027-01-15, "2027-01-15 09:30", ou en clair : "demain 18h", "lundi", "dans 3 jours".

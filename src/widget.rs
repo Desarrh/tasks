@@ -215,7 +215,7 @@ fn enregistrer_touches(h: HWND, c: &Config) {
 // ---------------------------------------------------------------------------------------------
 
 /// Une appli occupe tout l'écran (jeu, vidéo, présentation) : le widget s'efface.
-fn plein_ecran(moi: HWND) -> bool {
+pub fn plein_ecran(moi: HWND) -> bool {
     unsafe {
         let mut st: QUERY_USER_NOTIFICATION_STATE = 0;
         if SHQueryUserNotificationState(&mut st) == 0 && matches!(st, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) {

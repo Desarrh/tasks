@@ -23,7 +23,7 @@ $r = .\Tasks.exe --lister retard --json | ConvertFrom-Json
 4. Demander l'accord de l'utilisateur avant `--supprimer`. `--restaurer <id>` répare pendant 30 jours.
 5. Sous PowerShell, garder `$r = …` ou `| …` derrière la commande : sans cela, PowerShell n'attend pas la fin.
 
-**Une tâche en JSON** : `id`, `titre`, `liste`, `echeance`, `rappel`, `repetition` (texte), `important`, `ma_journee`, `compteur` (`"3/8"`), `etapes` (`titre`, `faite`), `note`, `terminee`, `creee`. Une valeur absente vaut `null`.
+**Une tâche en JSON** : `id`, `titre`, `liste`, `echeance`, `debut` (masquée jusqu'à ce jour), `rappel`, `repetition` (texte), `important`, `ma_journee`, `compteur` (`"3/8"`), `etapes` (`titre`, `faite`), `note`, `terminee`, `creee`. Une valeur absente vaut `null`.
 
 **Répétitions comprises par `--repeter`** : `"tous les lundis"`, `"tous les jours ouvrés"`, `"le 15 du mois"`, `"chaque année"`, `"tous les 3 jours après avoir coché"` (compté depuis le jour où la tâche est cochée), `"jamais"`.
 
@@ -50,7 +50,7 @@ $r = .\Tasks.exe --lister retard --json | ConvertFrom-Json
 4. Ask the user before `--supprimer` (delete). `--restaurer <id>` brings a task back for 30 days.
 5. In PowerShell, keep `$r = …` or `| …` around the command: without it, PowerShell does not wait for the result.
 
-**A task in JSON**: `id`, `titre` (title), `liste` (list), `echeance` (due date), `rappel` (reminder), `repetition` (text), `important`, `ma_journee` (in My Day), `compteur` (counter, `"3/8"`), `etapes` (steps: `titre`, `faite` = done), `note`, `terminee` (completed at), `creee` (created at). A missing value is `null`.
+**A task in JSON**: `id`, `titre` (title), `liste` (list), `echeance` (due date), `debut` (hidden until that day), `rappel` (reminder), `repetition` (text), `important`, `ma_journee` (in My Day), `compteur` (counter, `"3/8"`), `etapes` (steps: `titre`, `faite` = done), `note`, `terminee` (completed at), `creee` (created at). A missing value is `null`.
 
 **Repeat rules for `--repeter`** (app set to English): `"every monday"`, `"every weekday"`, `"every 15th"`, `"every year"`, `"every 3 days after completion"` (counted from the day the task is checked), `"never"`.
 

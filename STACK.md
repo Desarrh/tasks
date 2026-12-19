@@ -31,6 +31,8 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 | `lang/en.txt` | table anglaise (clé = texte français) |
 | `src/export.rs` | sauvegardes tournantes (`ecrire`, 14 jours) et export Markdown / CSV / texte |
 | `src/cli.rs` | ligne de commande sans fenêtre (§7) |
+| `src/historique.rs` | annuler / refaire à plusieurs niveaux, par comparaison d'états |
+| `src/petite.rs` | petites fenêtres : saisie rapide, rappels |
 | `src/sound.rs` | sons synthétisés (ding, palier montant, final, pomodoro) ; `MUTE` en mode test |
 | `src/app/dessin.rs` | dessin « registre » : rail, échéancier groupé par échéance, détail, Pomodoro, suggestions, réglages (Général / Apparence / Widget) |
 | `src/widget.rs` | widget flottant du pomodoro (fenêtre Win32 à part, thread à part) |
@@ -43,6 +45,12 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 **Sauvegardes (v0.11.0)** : `export::ecrire` copie l'ancien contenu en `sauvegardes\taches-AAAA-MM-JJ.json` avant la première écriture du jour (fenêtre et ligne de commande), garde les 14 plus récentes, ignore un fichier abîmé.
 
 **Corbeille (v0.11.0)** : `Data.corbeille` (`Jetee` : une tâche, ou une liste et ses tâches), vidée après 30 jours par `roll`.
+
+**Annulation** : `Historique` garde une copie des tâches ; après chaque action (`App::noter`, en fin d'image et au début de `tick`), les tâches qui diffèrent deviennent un pas (100 au plus, une frappe continue = un pas). Toute nouvelle action est donc annulable sans code de plus. Minuit et les rappels notifiés sont absorbés, pas annulables ; le temps de pomodoro survit à une annulation. Rien n'est gardé après la fermeture.
+
+**Date de début** : `Task.debut`, « à partir du 3 janvier » / `starting Jan 3`. `Task::masquee` l'écarte des vues, comptes, suggestions et de `--lister` (sauf Ma journée si on l'y a mise, recherche, section « Masquées »). Dans une série, l'écart avec l'échéance est gardé.
+
+**Petites fenêtres** (`petite.rs`) : créées à la demande (contexte egui et rendu CPU à elles), détruites à la fermeture, donc rien au repos. `Runner::petites` les ouvre et les ferme selon `saisie_ouverte` et `Data.rappels`. Saisie rapide : raccourci `saisie_touche` (Ctrl+Alt+N) pris par la fenêtre de l'icône, au tiers haut de l'écran de la souris, se ferme à Entrée, Échap ou perte du focus. Rappels : en haut à droite de l'écran principal, `WS_EX_NOACTIVATE`, attendent la fin d'un plein écran (revu toutes les 20 s seulement s'il y en a), gardés dans `Data.rappels` jusqu'à une réponse, même après un redémarrage.
 
 ## 4. Direction artistique (v0.4.0, maquette A « registre »)
 
@@ -61,6 +69,7 @@ Fond uni par défaut (comme la maquette) ; une image se choisit dans Réglages �
 - Compteur : `target > 0` ; `period` = début du jour ou de la semaine (lundi) ; au changement de période, `count = 0` et la tâche redevient à faire.
 - Une tâche terminée reste à sa place 5 s (`UNDO_SECS`) avec « Annuler ».
 - **Règle n° 0** : en mode test (`SOCLE_TEST=1` / `--test-hors-ecran`), fenêtre invisible, `sound::MUTE`, pas d'icône de notification donc aucune notification, pas d'écriture dans le registre. `TACHES_CAPTURE=x.png` capture la fenêtre invisible (PrintWindow) puis quitte ; `TACHES_ESSAI=detail|suggestions|planifie` prépare un état.
+- `TACHES_ESSAI=masquees|corbeille|repeter|saisie|rappels` ; `TACHES_CAPTURE_PETITE=x.png` capture la petite fenêtre (saisie ou rappels) au lieu de la principale ; `TACHES_INSTANCE=TasksEssai…` : instance unique d'essai, pour la ligne de commande.
 - `TACHES_ESSAI=registre|widget` (état des captures, `TACHES_PALETTE=1` ouvre en plus la palette Ctrl+K), `TACHES_ECHELLE=1.25` (1280 × 800 pt au zoom des maquettes), `TACHES_WIDGET_CAPTURE=x.png` (+ `TACHES_WIDGET_FOND`, `TACHES_WIDGET_OPACITE`) rend le widget sans fenêtre sur une image ; `TACHES_WIDGET=1` crée le vrai widget hors de l'écran (sans raccourcis globaux). Données de capture : `test-data/registre/gen.py`.
 - Git : auteur `Desarrh`.
 
@@ -108,7 +117,7 @@ Mesures (i9-9900K, release) :
 - Non vérifié à la main (pas d'entrées simulées en test) : glisser-déposer, sons réels, notification Windows, menu de l'icône, démarrage avec Windows.
 - Heures locales naïves : un changement d'heure peut décaler un rappel d'une heure.
 - Tri manuel, ou par date dans Planifié.
-- Dans la fenêtre, seule la dernière suppression s'annule ; le reste se récupère par `--restaurer` pendant 30 jours.
+- Le mode « Ne pas déranger » de Windows n'est pas lisible par une appli : le panneau des rappels ne le suit pas (il suit le plein écran).
 
 - Récurrence : annuler une coche garde l'occurrence suivante si elle a été modifiée ou terminée (l'ancienne sort alors de la série) ; heures locales sans fuseau, un changement d'heure ne déplace aucune date.
 
@@ -123,4 +132,3 @@ Mesures (i9-9900K, release) :
 ## 9. Pistes QoL (à valider)
 
 2. Statistiques d'habitudes (séries, calendrier) pour les compteurs, et pour Bilan.
-3. Raccourci global pour ajouter une tâche de n'importe où.

@@ -51,6 +51,8 @@ pub struct Filtre<'a> {
     pub liste: Option<u64>,
     /// les terminées au lieu des tâches en cours
     pub terminees: bool,
+    /// seulement celles dont la date de début n'est pas arrivée (jamais montrées sinon)
+    pub masquees: bool,
 }
 
 pub fn lister(d: &Data, f: &Filtre, max: usize, today: NaiveDate) -> String {
@@ -59,7 +61,7 @@ pub fn lister(d: &Data, f: &Filtre, max: usize, today: NaiveDate) -> String {
         "retard" => t.due.is_some_and(|d| d < today),
         _ => true,
     };
-    let mut open: Vec<&Task> = d.tasks.iter().filter(|t| t.is_done() == f.terminees && vue(t) && f.liste.is_none_or(|l| t.list == l)).collect();
+    let mut open: Vec<&Task> = d.tasks.iter().filter(|t| t.is_done() == f.terminees && t.masquee(today) == f.masquees && vue(t) && f.liste.is_none_or(|l| t.list == l)).collect();
     let total = open.len();
     open.sort_by_key(|t| (!t.in_my_day(today), !t.important, -t.order));
     let picked: Vec<&Task> = match f.texte.map(str::trim).filter(|q| !q.is_empty()) {
@@ -102,6 +104,7 @@ fn fiche(d: &Data, t: &Task, today: NaiveDate) -> Value {
         "titre": t.title,
         "liste": d.list_name(t.list),
         "echeance": t.due.map(|d| d.to_string()),
+        "debut": t.debut.map(|d| d.to_string()),
         "rappel": t.remind.map(minute),
         "repetition": t.repeat.as_ref().map(|r| r.describe(t.due.unwrap_or(today))),
         "important": t.important,
@@ -234,7 +237,7 @@ fn echeance(d: &mut Data, id: u64, v: &str, now: NaiveDateTime) -> Result<(), St
 
 /// Les champs donnés en options (`--titre`, `--note`, `--echeance`…) ; les autres ne bougent pas.
 fn modifier(d: &mut Data, id: u64, args: &[String], now: NaiveDateTime) -> Result<(), String> {
-    const CHAMPS: [&str; 10] = ["--titre", "--note", "--liste", "--echeance", "--rappel", "--repeter", "--important", "--ma-journee", "--compteur", "--etape"];
+    const CHAMPS: [&str; 11] = ["--debut", "--titre", "--note", "--liste", "--echeance", "--rappel", "--repeter", "--important", "--ma-journee", "--compteur", "--etape"];
     let today = now.date();
     let mut it = args.iter().map(String::as_str);
     while let Some(champ) = it.next() {
@@ -267,6 +270,7 @@ fn modifier(d: &mut Data, id: u64, args: &[String], now: NaiveDateTime) -> Resul
                 match champ {
                     "--titre" => t.title = v.trim().to_string(),
                     "--note" => t.note = v.to_string(),
+                    "--debut" => t.debut = if rien(v) { None } else { Some(date(v, now)?.0) },
                     "--rappel" => {
                         let r = if rien(v) { None } else { Some(date(v, now)?) };
                         (t.remind, t.reminded) = (r.map(|(j, h)| j.and_time(h.unwrap_or(app::nine()))), false);
@@ -475,7 +479,7 @@ pub fn run(args: &[String], path: &Path) -> Option<i32> {
         if let (Some(l), None) = (nom, liste) {
             return Some(afficher(args, &reponse(&Err(tr!("liste introuvable : {l}", l = l)))));
         }
-        let f = Filtre { vue: which, texte: arg(args, "--chercher"), liste, terminees: has("--terminees") };
+        let f = Filtre { vue: which, texte: arg(args, "--chercher"), liste, terminees: has("--terminees"), masquees: has("--masquees") };
         println!("{}", lister(&d, &f, max, now.date()));
         return Some(0);
     }
@@ -570,6 +574,8 @@ mod tests {
         assert_eq!(t["repetition"], "3 jours après avoir coché");
         assert_eq!(x(&["--modifier", &id, "--compteur", "0", "--important", "non"]).unwrap()["compteur"], Value::Null);
         assert_eq!(x(&["--dater", &id, "lundi"]).unwrap()["echeance"], "2026-11-30");
+        assert_eq!(x(&["--modifier", &id, "--debut", "2026-11-29"]).unwrap()["debut"], "2026-11-29");
+        assert_eq!(x(&["--modifier", &id, "--debut", "aucune"]).unwrap()["debut"], Value::Null);
         assert_eq!(x(&["--dater", &id, "aucune"]).unwrap()["echeance"], Value::Null);
         let t = x(&["--dater", &id, "2026-12-24 08:00"]).unwrap();
         assert_eq!((&t["echeance"], &t["rappel"]), (&json!("2026-12-24"), &json!("2026-12-24 08:00")));
@@ -610,7 +616,7 @@ mod tests {
     #[test]
     fn filtres_et_total() {
         let mut d = Data::default();
-        for s in ["a #x", "b #x", "c #y", "d 24/11/2026"] {
+        for s in ["a #x", "b #x", "c #y", "d 24/11/2026", "e à partir du 3/12/2026"] {
             d.add_text(s, DEFAULT_LIST, at(9)).unwrap();
         }
         let x = d.find_list("x");
@@ -619,6 +625,7 @@ mod tests {
         assert_eq!((v["taches"].as_array().unwrap().len(), &v["total"]), (1, &json!(2)));
         assert_eq!(l(Filtre { vue: "retard", ..Default::default() }, 9)["taches"][0]["titre"], "d");
         assert_eq!(l(Filtre { terminees: true, ..Default::default() }, 9)["total"], 0);
+        assert_eq!((&l(Filtre::default(), 9)["total"], &l(Filtre { masquees: true, ..Default::default() }, 9)["taches"][0]["titre"]), (&json!(4), &json!("e")));
     }
 
     #[test]

@@ -20,6 +20,10 @@ pub enum Event {
     Quit,
     /// sortie de veille ou heure changée : les rappels prévus entre-temps sont dus
     Reveil,
+    /// raccourci global : petite fenêtre de saisie
+    Saisie,
+    /// raccourci refusé par Windows (déjà pris par une autre appli)
+    ToucheIndisponible,
 }
 
 /// Pénombre présent : l'entrée « Dodo » apparaît dans le menu.
@@ -40,11 +44,14 @@ pub fn set_maj(tag: Option<String>) {
 static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
 /// texte en attente pour l'info-bulle et la notification (posé par l'interface, lu par le thread)
 static TIP: Mutex<String> = Mutex::new(String::new());
+/// raccourci global de la saisie rapide
+static TOUCHE: Mutex<String> = Mutex::new(String::new());
 static NOTE: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SET_TIP: u32 = WM_APP + 2;
 const WM_NOTIFY_NOW: u32 = WM_APP + 3;
+const WM_TOUCHE: u32 = WM_APP + 4;
 
 fn send(e: Event) {
     if let Ok(s) = SINK.lock()
@@ -94,6 +101,7 @@ fn menu(hwnd: HWND) {
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, 1, wide(tr!("Ouvrir Tasks")).as_ptr());
         AppendMenuW(m, MF_STRING, 2, wide(tr!("Nouvelle tâche")).as_ptr());
+        AppendMenuW(m, MF_STRING, 7, wide(tr!("Saisie rapide")).as_ptr());
         AppendMenuW(m, MF_STRING, 3, wide(tr!("Pomodoro : démarrer / arrêter")).as_ptr());
         if DODO.load(std::sync::atomic::Ordering::Relaxed) {
             AppendMenuW(m, MF_STRING, 5, wide(tr!("Dodo : fin de journée")).as_ptr());
@@ -117,6 +125,7 @@ fn menu(hwnd: HWND) {
             4 => send(Event::Quit),
             5 => send(Event::Dodo),
             6 => send(Event::Maj),
+            7 => send(Event::Saisie),
             _ => {}
         }
     }
@@ -140,6 +149,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let tip = TIP.lock().map(|t| t.clone()).unwrap_or_default();
             copy_into(&mut nid.szTip, if tip.is_empty() { "Tasks" } else { &tip });
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+            0
+        }
+        WM_TOUCHE => {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+            let t = TOUCHE.lock().map(|t| t.clone()).unwrap_or_default();
+            unsafe { UnregisterHotKey(hwnd, 1) };
+            if !t.is_empty() && !crate::widget::touche(&t).is_some_and(|(m, vk)| unsafe { RegisterHotKey(hwnd, 1, m, vk) } != 0) {
+                send(Event::ToucheIndisponible);
+            }
+            0
+        }
+        WM_HOTKEY => {
+            send(Event::Saisie);
             0
         }
         WM_NOTIFY_NOW => {
@@ -193,6 +215,7 @@ pub fn start(sink: Sink) {
             }
             HWND_TRAY.store(hwnd as isize, Ordering::Relaxed);
             icon(hwnd, true);
+            PostMessageW(hwnd, WM_TOUCHE, 0, 0);
             PostMessageW(hwnd, WM_NOTIFY_NOW, 0, 0); // rappel échu avant que l'icône existe
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -209,6 +232,15 @@ fn post(msg: u32) {
     if h != 0 {
         unsafe { PostMessageW(h as HWND, msg, 0, 0) };
     }
+}
+
+/// Raccourci global de la saisie rapide (vide : aucun). Pris quand l'icône existe, donc jamais
+/// en mode test.
+pub fn set_touche(t: &str) {
+    if let Ok(mut x) = TOUCHE.lock() {
+        *x = t.to_string();
+    }
+    post(WM_TOUCHE);
 }
 
 /// Info-bulle de l'icône (mini-minuteur du pomodoro). Sans effet si l'icône n'existe pas.
