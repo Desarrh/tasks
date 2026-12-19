@@ -1729,7 +1729,7 @@ impl App {
             .inner
         });
         if go {
-            self.data.remove_list(id);
+            self.data.remove_list(id, now());
             if self.view == View::List(id) {
                 self.set_view(View::List(DEFAULT_LIST));
             }

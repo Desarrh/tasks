@@ -173,10 +173,10 @@ pub struct App {
     pomo: Option<Pomo>,
     /// tâche choisie dans l'onglet Pomodoro (None = session libre)
     pomo_task: Option<u64>,
-    /// Pénombre (`C:\Dev\penombre\dist\Penombre.exe`) pour le mode Dodo ; absent = rien d'affiché
+    /// Pénombre (`Penombre.exe`) pour le mode Dodo ; absent = rien d'affiché
     pub penombre: Option<PathBuf>,
     last_done: Option<(u64, Instant)>,
-    deleted: Option<Task>,
+    deleted: Option<u64>,
     rename: Option<(u64, String)>,
     confirm_delete_list: Option<u64>,
     /// panneau de détail : tâche affichée et champs en cours de saisie
@@ -326,7 +326,8 @@ impl App {
         match serde_json::to_vec_pretty(&self.data) {
             Ok(json) => {
                 let p = self.path.clone();
-                self.writer = Some(std::thread::spawn(move || socle::paths::write_atomic(&p, &json)));
+                let jour = self.today;
+                self.writer = Some(std::thread::spawn(move || crate::export::ecrire(&p, &json, jour)));
             }
             Err(e) => self.toasts.error(e.to_string()),
         }
@@ -377,7 +378,7 @@ impl App {
         }
         if self.dirty.take().is_some()
             && let Ok(json) = serde_json::to_vec_pretty(&self.data) {
-                let _ = socle::paths::write_atomic(&self.path, &json);
+                let _ = crate::export::ecrire(&self.path, &json, self.today);
             }
     }
 
@@ -833,8 +834,18 @@ impl App {
         }
     }
 
-    /// `--ajouter "beurre demain #courses"` (aussi transmis par une 2e instance).
+    /// `--ajouter "beurre demain #courses"` et les autres commandes (transmis par une 2e instance).
     pub fn on_args(&mut self, args: &[String]) {
+        // commande qui attend une réponse : appliquée, enregistrée, puis réponse
+        if args.iter().any(|a| a == "--reponse") && crate::cli::modifie(args) {
+            let r = crate::cli::executer(&mut self.data, args, now());
+            if r.is_ok() {
+                self.detail_for = None; // champs du panneau à relire
+                self.touch();
+                self.save_now();
+            }
+            return crate::cli::repondre(args, &r);
+        }
         if let Some(i) = args.iter().position(|a| a == "--ajouter")
             && let Some(text) = args.get(i + 1)
                 && let Some(id) = self.add_parsed(text, View::List(DEFAULT_LIST)) {
@@ -915,10 +926,10 @@ impl App {
                 self.touch();
             }
             Act::Delete(id) => {
-                if let Some(i) = self.data.tasks.iter().position(|t| t.id == id) {
-                    let t = self.data.tasks.remove(i);
-                    self.toasts.info(tr!("« {t} » supprimée — Ctrl+Z pour annuler", t = t.title));
-                    self.deleted = Some(t);
+                if let Some(titre) = self.data.get(id).map(|t| t.title.clone()) {
+                    self.data.remove_task(id, n);
+                    self.toasts.info(tr!("« {t} » supprimée — Ctrl+Z pour annuler", t = titre));
+                    self.deleted = Some(id);
                     if self.sel == Some(id) {
                         self.sel = None;
                     }
@@ -958,13 +969,10 @@ impl App {
     }
 
     fn undo(&mut self) {
-        if let Some(mut t) = self.deleted.take() {
-            if self.data.list(t.list).is_none() {
-                t.list = DEFAULT_LIST; // sa liste a été supprimée entre-temps
-            }
-            self.toasts.ok(tr!("« {t} » restaurée", t = t.title));
-            self.sel = Some(t.id);
-            self.data.tasks.push(t);
+        if let Some(id) = self.deleted.take().filter(|id| self.data.restaurer(*id)) {
+            let titre = self.data.get(id).map_or(String::new(), |t| t.title.clone());
+            self.toasts.ok(tr!("« {t} » restaurée", t = titre));
+            self.sel = Some(id);
             self.touch();
         } else if let Some((id, at)) = self.last_done.take() {
             if at.elapsed().as_secs() < 30 && self.data.get(id).is_some_and(|t| t.is_done()) {
@@ -1447,7 +1455,7 @@ fn long_date(d: NaiveDate) -> String {
     format!("{} {} {}", J[d.weekday().num_days_from_monday() as usize], d.day(), M[d.month0() as usize])
 }
 
-fn nine() -> NaiveTime {
+pub fn nine() -> NaiveTime {
     NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default()
 }
 
@@ -1460,7 +1468,7 @@ pub fn fmt_spent(secs: u64) -> String {
     if m >= 60 { tr!("{h} h {m}", h = m / 60, m = format!("{:02}", m % 60)) } else { tr!("{n} min", n = m) }
 }
 
-/// Relais Pénombre à côté des autres apps (`<Dev>\penombre\dist\Penombre.exe`, transmis à Control), ou `TACHES_PENOMBRE`.
+/// Relais Pénombre à côté des autres apps (`socle::voisines`, transmis à Control), ou `TACHES_PENOMBRE`.
 fn penombre() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("TACHES_PENOMBRE") {
         return Some(PathBuf::from(p)).filter(|p| p.is_file());
@@ -1468,8 +1476,7 @@ fn penombre() -> Option<PathBuf> {
     if socle::testmode::enabled() {
         return None; // règle n° 0 : jamais le vrai Pénombre en essai
     }
-    let dev = std::env::current_exe().ok()?.parent()?.parent()?.parent()?.to_path_buf();
-    Some(dev.join(r"penombre\dist\Penombre.exe")).filter(|p| p.is_file())
+    socle::voisines::trouver(&["penombre"], &["Penombre.exe"])
 }
 
 #[cfg(test)]

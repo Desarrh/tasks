@@ -4,6 +4,7 @@ mod app;
 #[cfg(feature = "capture")]
 mod capture;
 mod cli;
+mod export;
 mod model;
 mod nlp;
 mod recur;
@@ -85,6 +86,12 @@ fn init_nom() -> &'static str {
 /// Nom du dossier et de l'instance : Tasks (Taches si l'ancien tourne encore ou si la copie a échoué).
 pub fn nom() -> &'static str {
     NOM.get().copied().unwrap_or(NOUVEAU)
+}
+
+/// Nom de l'instance unique. En mode test il n'y en a pas (le vrai Tasks ne doit rien recevoir),
+/// sauf un nom d'essai donné par `TACHES_INSTANCE`.
+pub fn instance_nom() -> Option<String> {
+    if socle::testmode::enabled() { std::env::var("TACHES_INSTANCE").ok().filter(|n| n.starts_with("TasksEssai")) } else { Some(nom().into()) }
 }
 
 /// Données : `%APPDATA%\Tasks\taches.json` (anciennement `Taches`) ; `TACHES_DIR` pour les tests et essais.
@@ -371,6 +378,7 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                 }
                 tray::Event::Quit => self.quit(),
+                tray::Event::Reveil => {} // `about_to_wait` suit : rappels échus, jour suivant
             },
             UserEvent::Quitter => self.quit(),
             UserEvent::MajReveil => {
@@ -397,7 +405,7 @@ impl ApplicationHandler<UserEvent> for Runner {
                 if let Some(a) = self.app.as_mut() {
                     a.on_args(&args);
                 }
-                if !args.iter().any(|x| x == "--demarrage" || x == "--ajouter" || x == "--cocher") {
+                if !args.iter().any(|x| x == "--demarrage") && !cli::modifie(&args) {
                     self.show();
                 } else {
                     self.redraw();
@@ -530,8 +538,9 @@ fn main() {
     if test {
         // règle n° 0 : ni notification, ni icône pendant les tests
         socle::testmode::low_priority();
-    } else {
-        match socle::instance::start(nom(), &args) {
+    }
+    if let Some(nom) = instance_nom() {
+        match socle::instance::start(&nom, &args) {
             socle::instance::Start::Forwarded => return,
             socle::instance::Start::Primary(i) => instance = Some(i),
             socle::instance::Start::Alone => {}

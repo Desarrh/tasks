@@ -1,0 +1,27 @@
+Tasks en ligne de commande. Aucune fenêtre ne s'ouvre.
+
+Lire
+  --lister [ma-journee|retard|tout] [--liste <nom>] [--chercher "<texte>"] [--terminees] [--max 20] --json
+  --montrer <id>                       tout sur une tâche
+  --listes                             noms des listes
+  --corbeille                          ce qui a été supprimé (30 jours)
+  --comprendre "<texte>" --json        ce que la saisie naturelle comprend, sans rien ajouter
+  --exporter md|csv|txt [--vers <fichier>]
+
+Modifier (ajouter --json pour recevoir la tâche obtenue)
+  --ajouter "<texte>"                  saisie naturelle : "beurre demain 18h #courses !"
+  --modifier <id> [options ci-dessous]
+  --dater <id> "<date>"                change l'échéance ("aucune" l'enlève)
+  --reporter <id> "<date>"             décale l'échéance et le rappel : "demain", "lundi 9h", "10 min"
+  --cocher <id>   --decocher <id>      compteur : --cocher ajoute 1
+  --cocher-etape <id> <numéro>
+  --sauter <id>                        tâche répétée : passe à la prochaine fois
+  --pause <id> "<date>"                tâche répétée : reprend à partir de cette date
+  --supprimer <id>   --restaurer <id>  la corbeille garde 30 jours
+
+Options de --modifier et --ajouter
+  --titre  --note  --liste  --echeance  --rappel  --repeter  --etape (ajoute une étape)
+  --important oui|non  --ma-journee oui|non  --compteur <nombre>
+
+Dates : 2027-01-15, "2027-01-15 09:30", ou en clair : "demain 18h", "lundi", "dans 3 jours".
+Code de sortie : 0 si c'est fait, 2 sinon.

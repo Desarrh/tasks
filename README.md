@@ -8,7 +8,7 @@ A fast, local to-do app for Windows (formerly Tâches), written in Rust (egui, C
 
 - **To Do basics**: My Day, Important, Planned, Tasks and your own lists (create, rename, reorder by drag or menu, pick an icon). Tasks have a title, note, due date, reminder, star and steps. Drag a task onto a list, My Day, Important or Planned; drag it onto another task to reorder.
 - **Natural input** (French and English, see below): `beurre demain 18h #courses !` gives the title, due date and reminder, list (created if needed) and importance, with a live preview while you type. Understands `demain`, `lundi`, `dans 3 jours`, `18h30`, `le 12`, `3 déc`, `ce soir`, `x8` / `8 fois`…
-- **Recurring tasks**: every day, weekdays, chosen weekdays ("every Monday and Thursday"), every N weeks, the 15th of the month, the last day of the month, "the first Monday of the month", every year, with an optional end date. Checking an occurrence creates the next one (a missed one never piles up: you get a single overdue task), and undoing it takes the next one back. Steps are unchecked in each new occurrence, and today's occurrence shows up in My Day. Type it (`pay rent every 1st of the month`, `standup every weekday 9am`, `payer le loyer tous les 1er du mois`) or set it with the mouse: Repeat row in the task panel.
+- **Recurring tasks**: every day, weekdays, chosen weekdays ("every Monday and Thursday"), every N weeks, the 15th of the month, the last day of the month, "the first Monday of the month", every year, with an optional end date. Checking an occurrence creates the next one (a missed one never piles up: you get a single overdue task), and undoing it takes the next one back. Steps are unchecked in each new occurrence, and today's occurrence shows up in My Day. Type it (`pay rent every 1st of the month`, `standup every weekday 9am`, `payer le loyer tous les 1er du mois`, or `water plants every 3 days after completion` to count from the day you check it) or set it with the mouse: Repeat row in the task panel.
 - **Ding** when a task is done, with a small burst animation. A finished task stays in place 5 s with an Undo button before moving down.
 - **Milestones**: steps unlocked one at a time (only the next one shows, with a progress bar; the last one completes the task), and **counter tasks** ("do it 8 times"): each press plays a rising note, a distinct final chime at 8/8, optional reset every day or every week for habits.
 - **Pomodoro tab** (Ctrl+0): big countdown inside a filling ring, phase and cycle (Work 2/4), Start/Pause, Skip, Reset. Works without a task (free sessions are counted apart) or attached to one: 25/5 by default, long break every 4 cycles, all adjustable. Time spent is saved on the task. The timer shows in the window title and the tray icon tooltip; soft chime at the end of each phase.
@@ -17,6 +17,7 @@ A fast, local to-do app for Windows (formerly Tâches), written in Rust (egui, C
 - **Smart My Day**: suggestions (overdue, due today, recently added, forgotten for a while) added with one key (1–9). My Day empties itself every night.
 - **Updates** (v0.10): checks GitHub once a day, shows a small "v1.2.3" pill in the status bar and an "Update (v1.2.3)" entry in the notification-area menu; one click downloads, checks the SHA-256, replaces the exe and restarts. If the new version fails to start, the old one comes back. Settings → General or Appearance can turn the daily check off. Copper can update it too ("Update all"): the app saves and closes on its own, except while a pomodoro is running.
 - **Reminders**: discreet Windows notification (no sound) at the set time; the app keeps running in the notification area and can start with Windows.
+- **Daily backups**: before the first change of each day, the task file is copied to `%APPDATA%\Tasks\sauvegardes`; the last 14 copies are kept.
 - **Keyboard**: Ctrl+N new task, Space check (counter +1), Shift+Space counter −1, ↑↓ move, Enter edit, Delete delete, Ctrl+Z undo, Ctrl+D My Day, Ctrl+I important, Ctrl+T due date, Ctrl+P pomodoro, Ctrl+J suggestions, Ctrl+F search (fuzzy, accent-insensitive), Ctrl+1…9 views and lists, Ctrl+K command palette, F1 help.
 
 ## English
@@ -29,6 +30,6 @@ With the English interface, natural input understands English too: `buy milk tom
 
 All sounds are synthesized in code (no files, no audio library). Volume and mute are in the settings.
 
-`Tasks.exe --ajouter "beurre demain #courses"` adds a task (forwarded to the running instance).
+`Tasks.exe --ajouter "beurre demain #courses"` adds a task (forwarded to the running instance). The command line can also list, edit, date, postpone, check, delete and restore tasks, and export them to Markdown, CSV or text (`--exporter md --vers tasks.md`), with JSON answers for scripts and AI assistants: see [docs/assistants.md](docs/assistants.md), or `Tasks.exe --aide`.
 
 Build: `cargo build --release`. GPL-3.0-or-later license.

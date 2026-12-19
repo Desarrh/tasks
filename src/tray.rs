@@ -18,6 +18,8 @@ pub enum Event {
     /// installer la version trouvée
     Maj,
     Quit,
+    /// sortie de veille ou heure changée : les rappels prévus entre-temps sont dus
+    Reveil,
 }
 
 /// Pénombre présent : l'entrée « Dodo » apparaît dans le menu.
@@ -152,6 +154,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        // les attentes de Windows ne comptent pas le temps de veille : sans ce réveil, un rappel
+        // échu pendant la veille arriverait en retard de toute la durée de celle-ci
+        WM_POWERBROADCAST if wp as u32 == PBT_APMRESUMEAUTOMATIC => {
+            send(Event::Reveil);
+            1
+        }
+        WM_TIMECHANGE => {
+            send(Event::Reveil);
+            0
+        }
         _ => {
             // l'Explorateur a redémarré : remettre l'icône
             if msg != 0 && msg as isize == TASKBAR.load(Ordering::Relaxed) {
@@ -181,6 +193,7 @@ pub fn start(sink: Sink) {
             }
             HWND_TRAY.store(hwnd as isize, Ordering::Relaxed);
             icon(hwnd, true);
+            PostMessageW(hwnd, WM_NOTIFY_NOW, 0, 0); // rappel échu avant que l'icône existe
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
@@ -209,11 +222,9 @@ pub fn set_tip(text: &str) {
     post(WM_SET_TIP);
 }
 
-/// Notification Windows discrète (sans son). Sans effet si l'icône n'existe pas (mode test).
+/// Notification Windows discrète (sans son). Au démarrage, elle attend l'icône ; en mode test
+/// (jamais d'icône), rien ne s'affiche.
 pub fn notify(title: &str, body: &str) {
-    if HWND_TRAY.load(Ordering::Relaxed) == 0 {
-        return;
-    }
     if let Ok(mut n) = NOTE.lock() {
         *n = Some((title.to_string(), body.to_string()));
     }
@@ -252,5 +263,25 @@ pub fn autostart(on: bool) {
             RegDeleteValueW(h, name.as_ptr());
         }
         RegCloseKey(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Messages donnés directement à la procédure, sans fenêtre ni icône.
+    #[test]
+    fn sortie_de_veille_reveille_l_appli() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *SINK.lock().unwrap() = Some(Box::new(move |e| {
+            let _ = tx.send(matches!(e, Event::Reveil));
+        }));
+        unsafe {
+            wndproc(std::ptr::null_mut(), WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as WPARAM, 0);
+            wndproc(std::ptr::null_mut(), WM_TIMECHANGE, 0, 0);
+        }
+        *SINK.lock().unwrap() = None;
+        assert_eq!(rx.iter().collect::<Vec<_>>(), [true, true]);
     }
 }

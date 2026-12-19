@@ -5,7 +5,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico")
             .set("FileDescription", "Tasks")
-            .set("TachesCli", "ajouter comprendre lister cocher")
+            .set("TachesCli", "ajouter comprendre lister cocher modifier dater reporter supprimer restaurer decocher sauter pause montrer listes exporter")
             .set("ProductName", "Tasks")
             .set("InternalName", "tasks")
             .set("OriginalFilename", "Tasks.exe")

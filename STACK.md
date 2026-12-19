@@ -14,7 +14,7 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 |---|---|
 | Langage | Rust, édition 2024 |
 | Interface | egui 0.37 + winit 0.30, rendu CPU (`softbuffer` + `hdrshot-egui-backend`), comme Mémoire et l'Explorateur |
-| Socle | `socle` v0.2.5 (feature `habillage` : thème Sombre / Clair / Comme Windows, fond d'image, verre réglable jusqu'à 0 %, flou du verre réglable jusqu'à net, verre invisible avec texte détouré (`contour_texte`), identité `TACHES` ; fenêtres posées par-dessus — Ctrl+K, aide, réglages — toujours opaques : `Palette::popup`) : `i18n` (français / anglais), `ui` (thème, icônes, palette Ctrl+K, aide F1, toasts, champ de recherche, modale), `fuzzy`, `keys`, `settings` (lecture tolérante), `paths::write_atomic`, `crash`, `instance`, `testmode` |
+| Socle | `socle` v0.7.5 (feature `habillage` : thème Sombre / Clair / Comme Windows, fond d'image, verre réglable jusqu'à 0 %, flou du verre réglable jusqu'à net, verre invisible avec texte détouré (`contour_texte`), identité `TACHES` ; fenêtres posées par-dessus — Ctrl+K, aide, réglages — toujours opaques : `Palette::popup`) : `i18n` (français / anglais), `ui` (thème, icônes, palette Ctrl+K, aide F1, toasts, champ de recherche, modale), `fuzzy`, `keys`, `settings` (lecture tolérante), `paths::write_atomic`, `crash`, `instance`, `testmode` |
 | Dates | `chrono` (heure locale, sérialisation ISO) |
 | Sons | synthèse maison en WAV mémoire, `PlaySoundW` (`SND_MEMORY` + `SND_ASYNC`) |
 | Windows | `windows-sys` 0.61 : zone de notification (`Shell_NotifyIconW`, notifications `NIF_INFO`), registre `Run`, `PlaySoundW` |
@@ -29,6 +29,8 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 | `src/recur.rs` | tâches récurrentes : la règle (`Recur`, `Kind`), l'occurrence suivante (`next_after`, `first_from`), le texte (`describe`) ; dates seules, sans interface |
 | `src/nlp.rs` | saisie naturelle en français, et en anglais quand l'interface est en anglais (`parse`, `parse_when`, `describe`), sans regex |
 | `lang/en.txt` | table anglaise (clé = texte français) |
+| `src/export.rs` | sauvegardes tournantes (`ecrire`, 14 jours) et export Markdown / CSV / texte |
+| `src/cli.rs` | ligne de commande sans fenêtre (§7) |
 | `src/sound.rs` | sons synthétisés (ding, palier montant, final, pomodoro) ; `MUTE` en mode test |
 | `src/app/dessin.rs` | dessin « registre » : rail, échéancier groupé par échéance, détail, Pomodoro, suggestions, réglages (Général / Apparence / Widget) |
 | `src/widget.rs` | widget flottant du pomodoro (fenêtre Win32 à part, thread à part) |
@@ -37,6 +39,10 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 **Flux** : le dessin collecte des `Act`, appliquées après l'image. `tick()` tourne même fenêtre cachée : rappels, phases du pomodoro, passage à minuit (Ma journée et compteurs), enregistrement. La boucle dort jusqu'au prochain évènement utile (rappel, minuit, seconde du pomodoro, écriture), sans sondage.
 
 **Données** : un seul fichier `%APPDATA%\Taches\taches.json` (`TACHES_DIR` pour les essais), écrit après 400 ms de calme (3 s au plus) sur un thread, en écriture atomique ; écriture immédiate à la fermeture. Fichier illisible → copié en `.bad`, on repart d'une liste vide.
+
+**Sauvegardes (v0.11.0)** : `export::ecrire` copie l'ancien contenu en `sauvegardes\taches-AAAA-MM-JJ.json` avant la première écriture du jour (fenêtre et ligne de commande), garde les 14 plus récentes, ignore un fichier abîmé.
+
+**Corbeille (v0.11.0)** : `Data.corbeille` (`Jetee` : une tâche, ou une liste et ses tâches), vidée après 30 jours par `roll`.
 
 ## 4. Direction artistique (v0.4.0, maquette A « registre »)
 
@@ -81,6 +87,7 @@ Mesures (i9-9900K, release) :
 - Cocher une occurrence crée la suivante : première date de la règle après l'échéance **et** après aujourd'hui, donc une seule tâche en retard après des vacances. Étapes décochées, compteur et temps à zéro, rappel à la même heure. Décocher (annuler, Ctrl+Z) retire la suivante si elle est intacte (ni modifiée ni terminée) ; sinon l'ancienne sort de la série. Les occurrences terminées d'une série sont effacées après 30 jours.
 - L'occurrence du jour entre dans Ma journée une fois par jour (`repeat_day`) : la retirer à la main tient.
 - Les compteurs (`target`, `reset`) restent indépendants ; une tâche à compteur récurrente crée la suivante quand le compteur est plein.
+- « 3 jours après avoir coché » (`Recur.apres`, v0.11.0) : l'intervalle part du jour de la coche ; jamais fixé sur une date. `sauter` avance à la prochaine occurrence sans trace, `pause` à la première à partir d'une date (ligne de commande).
 - Saisie : `nlp.rs` (`step_repeat`, `until_at`), en français toujours et en anglais quand l'interface est en anglais. Réglage à la souris : ligne « Répéter » du panneau (saisie, préréglages, réglage fin).
 - Données : `version` 2. Un fichier de version 1 est copié tel quel en `taches.json.v1.bak` avant la première réécriture (fenêtre ou ligne de commande) ; les champs ajoutés ont des valeurs par défaut, rien n'est perdu.
 - `--comprendre` et `--lister` : clé ajoutée `"repetition"` (texte lisible dans la langue de l'appli, ou `null`) ; le reste du contrat v1 est inchangé.
@@ -92,7 +99,8 @@ Mesures (i9-9900K, release) :
   - `--lister [ma-journee|tout] --json [--chercher "<texte>"] [--max 20]` → `{"v":1,"taches":[{"id","titre","liste","echeance","important","compteur":"3/8"|null}]}`, tâches non terminées, Ma journée puis importantes d'abord, lecture seule du fichier ;
   - `--ajouter "<texte>"` et `--cocher <id>` (coche ou +1, avec le ding) : transmis à l'instance qui tourne, sinon écrits directement ; code 0, sinon 2 (titre vide, id inconnu ou déjà terminée).
   - `echeance` : `"AAAA-MM-JJ HH:MM"` s'il y a une heure (rappel le jour de l'échéance), `"AAAA-MM-JJ"` pour une date seule, sinon `null`. `--lister` lit le fichier : une modification faite dans la fenêtre y arrive en 0,4 à 3 s.
-- **Mode Dodo** (v0.2.2) : palette Ctrl+K « Dodo : fin de journée » et menu de l'icône. Arrête le pomodoro et lance `Penombre.exe --niveau nuit` sans attendre. Pénombre cherché dans `<Dev>\penombre\dist\` (ou `TACHES_PENOMBRE`) ; absent : la commande est grisée et l'entrée du menu n'apparaît pas. En mode test, jamais le vrai Pénombre.
+- **Commandes pour scripts et assistants (v0.11.0)**, mode d'emploi dans `docs/assistants.md`, liste dans `docs/aide-fr.txt` (`--aide`) : lecture (`--montrer`, `--listes`, `--corbeille`, `--exporter`, filtres de `--lister`) directement dans le fichier ; modifications par `cli::executer`, le même code en direct et dans l'instance qui tourne, sans effet en cas d'erreur. Avec `--json` (et toujours pour les nouvelles commandes), l'appel transmet `--reponse <pid>` : l'instance applique, enregistre, puis écrit `%TEMP%\Tasks-reponse-<pid>.json` que l'appelant lit et efface (10 s au plus). Le contrat v1 ne fait que gagner des clés (`rappel`, `ma_journee`, `total`).
+- **Mode Dodo** (v0.2.2) : palette Ctrl+K « Dodo : fin de journée » et menu de l'icône. Arrête le pomodoro et lance `Penombre.exe --niveau nuit` sans attendre. Pénombre cherché par `socle::voisines` (ou `TACHES_PENOMBRE`) ; absent : la commande est grisée et l'entrée du menu n'apparaît pas. En mode test, jamais le vrai Pénombre.
 - `--demarrage` : démarrage caché dans la zone de notification (valeur `Run` écrite par l'exe).
 
 ## 8. Limites connues
@@ -100,15 +108,17 @@ Mesures (i9-9900K, release) :
 - Non vérifié à la main (pas d'entrées simulées en test) : glisser-déposer, sons réels, notification Windows, menu de l'icône, démarrage avec Windows.
 - Heures locales naïves : un changement d'heure peut décaler un rappel d'une heure.
 - Tri manuel, ou par date dans Planifié.
-- Suppression d'une liste définitive (avec confirmation) ; seule la dernière tâche supprimée est annulable.
+- Dans la fenêtre, seule la dernière suppression s'annule ; le reste se récupère par `--restaurer` pendant 30 jours.
 
-- Récurrence : annuler une coche garde l'occurrence suivante si elle a été modifiée ou terminée (l'ancienne sort alors de la série) ; pas de « répéter à partir de la date de fin » (la règle suit l'échéance, pas le jour où l'on coche) ; heures locales sans fuseau, un changement d'heure ne déplace aucune date.
+- Récurrence : annuler une coche garde l'occurrence suivante si elle a été modifiée ou terminée (l'ancienne sort alors de la série) ; heures locales sans fuseau, un changement d'heure ne déplace aucune date.
 
 **Mise à jour intégrée (v0.10.0, socle v0.7.0)** : `socle::ui::maj::MiseAJour` (`App.maj`) : recherche quotidienne par `curl.exe`, bloc en haut des onglets Général et Apparence, pastille dans la barre d'état (visible quelle que soit la vue), bandeau d'avancement au-dessus de la barre d'état, entrée « Mettre à jour (vX.Y.Z) » dans le menu de l'icône (`tray::set_maj`). Fenêtre cachée : `Runner::maj_en_cache` appelle `maj_debut` au plus une fois par heure (réveil programmé) et à chaque réponse. `main` : `rollback_on_panic`, `cleanup_old`, `startup` (avant la boucle d'évènements), `confirm_started` après la première image, ou 4 s après le démarrage si la fenêtre est restée cachée (`--demarrage`), puis `accorder_copies(Tasks.exe, Taches.exe)`. `copper::ecouter` → `UserEvent::Quitter` → `quit` (pomodoro compté, tâches écrites) ; `Occupe` tenu pendant qu'un pomodoro tourne. Fond « Windows » : `hab.suivre` redessine le fond avant le déplacement (moteur de rendu partagé `Rc<RefCell<…>>`). Essai d'une vraie mise à jour : `cargo test -- --ignored essai_maj_reelle --nocapture` (après publication ; `TACHES_SHA` = empreinte de l'exe publié).
 
+**Rappels et veille (v0.11.0)** : les attentes de Windows ne comptent pas le temps de veille. La fenêtre de l'icône reçoit `WM_POWERBROADCAST` (reprise) et `WM_TIMECHANGE`, et réveille la boucle : un rappel échu pendant la veille arrive au retour. Un rappel échu avant que l'icône existe attend qu'elle soit là.
+
 **Thème partagé (v0.10.3, socle v0.7.2)** : `hab.debut` adopte le thème partagé ou importé ; fenêtre cachée, `Runner::maj_en_cache` l'appelle (`App::habillage_cache`) à chaque réveil, après une image à vide qui donne ses polices à egui (ses textures sont gardées pour la première vraie image). Le widget prend palette, accent, police, coins et taille du texte de `hab` (jamais de la dernière image). Le vieux réglage `sombre` n'est plus converti par-dessus un thème reçu (`partage_vu`).
 
-**Publication** : joindre `SHA256SUMS` (écrit par `C:\Dev\outils\sommes.ps1 Tasks.exe Taches.exe <zip>`) à la même commande `gh release create` que l'exe, sa copie `Taches.exe` et le zip ; les noms ne changent pas (les anciennes versions passent par l'API et `digest`). Essai de la vraie mise à jour : `cargo test -- --ignored essai_maj_reelle` avec `HTTPS_PROXY` et `python C:\Dev\outils\github-sans-api.py <port>`.
+**Publication** : joindre `SHA256SUMS` (écrit par `..\outils\sommes.ps1 Tasks.exe Taches.exe <zip>`) à la même commande `gh release create` que l'exe, sa copie `Taches.exe` et le zip ; les noms ne changent pas (les anciennes versions passent par l'API et `digest`). Essai de la vraie mise à jour : `cargo test -- --ignored essai_maj_reelle` avec `HTTPS_PROXY` et `python ..\outils\github-sans-api.py <port>`.
 
 ## 9. Pistes QoL (à valider)
 

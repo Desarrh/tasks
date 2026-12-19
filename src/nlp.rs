@@ -392,8 +392,48 @@ fn every_rule(t: &[Tok], j: usize, en: bool) -> Option<(usize, Recur)> {
     Some((used, Recur::new(kind, every)))
 }
 
-// Début d'une récurrence à la position i : (mots, règle).
+// « après avoir coché », « after completion » : nombre de mots.
+fn apres_tail(t: &[Tok], k: usize, en: bool) -> Option<usize> {
+    let at = |n: usize| t.get(k + n).map_or("", |x| x.n.as_str());
+    if at(0) != if en { "after" } else { "apres" } {
+        return None;
+    }
+    if en {
+        return match (at(1), at(2), at(3)) {
+            ("completing" | "finishing" | "checking" | "doing", "it", _) => Some(3),
+            ("completion" | "completing" | "finishing" | "checking" | "done" | "completed", ..) => Some(2),
+            ("it's", "done" | "completed" | "finished", _) => Some(3),
+            ("i", "check" | "complete" | "finish" | "do", "it") => Some(4),
+            _ => None,
+        };
+    }
+    let fait = |w: &str| matches!(w, "coche" | "cochee" | "fait" | "faite" | "fini" | "finie" | "termine" | "terminee");
+    match (at(1), at(2)) {
+        ("avoir" | "l'avoir", w) if fait(w) => Some(3),
+        ("la" | "chaque", "coche") => Some(3),
+        _ => None,
+    }
+}
+
+// Début d'une récurrence : la règle, puis « après avoir coché » (« tous les 3 jours après avoir
+// coché », ou seulement « 3 jours après avoir coché »).
 fn step_repeat(t: &[Tok], i: usize, en: bool) -> Option<(usize, Recur)> {
+    let duree = |r: &Recur| matches!(r.kind, RKind::Day | RKind::Week(0) | RKind::Month(0) | RKind::Year(0, 0));
+    if let Some((n, mut r)) = step_rule(t, i, en) {
+        // « every! 3 days » : l'écriture de Todoist
+        let todoist = en && t[i].n == "every!";
+        let tail = apres_tail(t, i + n, en).filter(|_| duree(&r));
+        r.apres = tail.is_some() || (todoist && duree(&r));
+        return Some((n + tail.unwrap_or(0), r));
+    }
+    num(&t[i].n, 3)?;
+    let (n, mut r) = every_rule(t, i, en).filter(|(_, r)| duree(r))?;
+    r.apres = true;
+    Some((n + apres_tail(t, i + n, en)?, r))
+}
+
+// La règle seule à la position i : (mots, règle).
+fn step_rule(t: &[Tok], i: usize, en: bool) -> Option<(usize, Recur)> {
     let w = t[i].n.as_str();
     let one = |kind| Some((1, Recur::new(kind, 1)));
     match (w, en) {
@@ -413,7 +453,7 @@ fn step_repeat(t: &[Tok], i: usize, en: bool) -> Option<(usize, Recur)> {
     if lead > 0 {
         return month_rule(t, i + lead, en, true).map(|(n, k)| (lead + n, Recur::new(k, 1)));
     }
-    let every = if en { matches!(w, "every" | "each") } else { matches!(w, "tous" | "toutes" | "chaque") };
+    let every = if en { matches!(w, "every" | "each" | "every!") } else { matches!(w, "tous" | "toutes" | "chaque") };
     if !every {
         return None;
     }
@@ -1051,6 +1091,39 @@ mod tests {
         assert!(parse_in("gym every day", now(), false).repeat.is_none());
         // et le français reste compris en interface anglaise
         assert!(parse_in("sport tous les lundis", now(), true).repeat.is_some());
+    }
+
+    #[test]
+    fn repeter_apres_avoir_coche() {
+        let wed = Some(da(2026, 11, 25));
+        for (en, s, titre, kind, n) in [
+            (false, "arroser tous les 3 jours après avoir coché", "arroser", RKind::Day, 3),
+            (false, "arroser 3 jours après l'avoir fait", "arroser", RKind::Day, 3),
+            (false, "draps 2 semaines après la coche", "draps", RKind::Week(0), 2),
+            (false, "filtre chaque mois après avoir terminé", "filtre", RKind::Month(0), 1),
+            (false, "vaccin 1 an après avoir coché", "vaccin", RKind::Year(0, 0), 1),
+            (true, "water plants every 3 days after completion", "water plants", RKind::Day, 3),
+            (true, "water plants 3 days after I check it", "water plants", RKind::Day, 3),
+            (true, "water plants every! 3 days", "water plants", RKind::Day, 3),
+            (true, "sheets 2 weeks after it's done", "sheets", RKind::Week(0), 2),
+            (true, "arroser 3 jours après avoir coché", "arroser", RKind::Day, 3),
+        ] {
+            let p = parse_in(s, now(), en);
+            let r = p.repeat.unwrap_or_else(|| panic!("{s}"));
+            assert_eq!((p.title.as_str(), r.kind, r.every, r.apres, p.due), (titre, kind, n, true, wed), "{s}");
+        }
+        // le texte affiché se relit tel quel
+        for k in [RKind::Day, RKind::Week(0), RKind::Month(0), RKind::Year(0, 0)] {
+            for n in [1, 4] {
+                let r = Recur { apres: true, ..Recur::new(k, n) };
+                assert_eq!(parse_in(&r.describe(da(2026, 11, 25)), now(), false).repeat, Some(r));
+            }
+        }
+        // ni avalé ni changé ailleurs
+        assert_eq!(p("dormir 8 jours après la fête").title, "dormir 8 jours après la fête");
+        let r = p("pilule tous les 2 jours après manger");
+        assert_eq!((r.title.as_str(), r.repeat.map(|r| r.apres)), ("pilule après manger", Some(false)));
+        assert!(!p("sport tous les lundis après avoir coché").repeat.unwrap().apres);
     }
 
     #[test]

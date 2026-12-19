@@ -331,3 +331,32 @@ ven. = Fri
 sam. = Sat
 dim. = Sun
 Mettre à jour ({v}) = Update ({v})
+
+# --- Répéter après avoir coché ---
+{n} jour après avoir coché|{n} jours après avoir coché = {n} day after completion|{n} days after completion
+{n} semaine après avoir coché|{n} semaines après avoir coché = {n} week after completion|{n} weeks after completion
+{n} mois après avoir coché|{n} mois après avoir coché = {n} month after completion|{n} months after completion
+{n} an après avoir coché|{n} ans après avoir coché = {n} year after completion|{n} years after completion
+
+# --- Export et ligne de commande ---
+Terminée = Completed
+date non comprise : {s} = date not recognized: {s}
+oui ou non attendu : {s} = expected yes or no: {s}
+titre vide = empty title
+commande inconnue = unknown command
+numéro de tâche attendu : {s} = expected a task number: {s}
+date attendue = expected a date
+pas dans la corbeille : {id} = not in the trash: {id}
+tâche introuvable : {id} = task not found: {id}
+tâche déjà terminée : {id} = task already completed: {id}
+tâche pas encore terminée : {id} = task not completed yet: {id}
+étape introuvable = step not found
+étape déjà faite = step already done
+tâche sans répétition : {id} = task does not repeat: {id}
+plus d'occurrence avant la fin de la série = no occurrence left before the series ends
+valeur attendue après {o} = expected a value after {o}
+répétition non comprise : {s} = repeat rule not recognized: {s}
+nombre attendu : {s} = expected a number: {s}
+format inconnu (md, csv ou txt) : {s} = unknown format (md, csv or txt): {s}
+liste introuvable : {l} = list not found: {l}
+Tasks ne répond pas = Tasks is not responding

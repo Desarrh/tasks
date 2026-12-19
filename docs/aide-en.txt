@@ -1,0 +1,29 @@
+Tasks from the command line. No window ever opens.
+
+Read
+  --lister [ma-journee|retard|tout] [--liste <name>] [--chercher "<text>"] [--terminees] [--max 20] --json
+                                       list tasks: My Day, overdue or all; by list, search, completed
+  --montrer <id>                       everything about one task
+  --listes                             list names
+  --corbeille                          what was deleted (kept 30 days)
+  --comprendre "<text>" --json         what natural input understands, without adding anything
+  --exporter md|csv|txt [--vers <file>]
+
+Change (add --json to get the resulting task back)
+  --ajouter "<text>"                   add, with natural input: "butter tomorrow 6pm #groceries !"
+  --modifier <id> [options below]      edit
+  --dater <id> "<date>"                set the due date ("none" clears it)
+  --reporter <id> "<date>"             move due date and reminder: "tomorrow", "monday 9am", "10 min"
+  --cocher <id>   --decocher <id>      check, uncheck (counter task: --cocher adds 1)
+  --cocher-etape <id> <number>         check a step
+  --sauter <id>                        recurring task: skip to the next time
+  --pause <id> "<date>"                recurring task: resume from that date
+  --supprimer <id>   --restaurer <id>  delete, restore (kept 30 days)
+
+Options for --modifier and --ajouter
+  --titre (title)  --note  --liste (list)  --echeance (due)  --rappel (reminder)  --repeter (repeat)
+  --etape (adds a step)  --important yes|no  --ma-journee yes|no (My Day)  --compteur <number> (counter)
+
+Dates: 2027-01-15, "2027-01-15 09:30", or plain words: "tomorrow 6pm", "monday", "in 3 days"
+(English words need the app set to English).
+Exit code: 0 when done, 2 otherwise.

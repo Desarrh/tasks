@@ -34,11 +34,13 @@ pub struct Recur {
     pub every: u32,
     /// dernière date possible d'une occurrence
     pub until: Option<NaiveDate>,
+    /// l'intervalle part du jour où l'on coche, pas de l'échéance (« 3 jours après avoir coché »)
+    pub apres: bool,
 }
 
 impl Default for Recur {
     fn default() -> Self {
-        Recur { kind: Kind::Day, every: 1, until: None }
+        Recur { kind: Kind::Day, every: 1, until: None, apres: false }
     }
 }
 
@@ -66,7 +68,7 @@ fn week_start(d: NaiveDate) -> NaiveDate {
 
 impl Recur {
     pub fn new(kind: Kind, every: u32) -> Self {
-        Recur { kind, every: every.max(1), until: None }
+        Recur { kind, every: every.max(1), until: None, apres: false }
     }
 
     /// Longueur d'une période en jours, un peu trop grande (pour sauter les périodes déjà passées).
@@ -124,6 +126,22 @@ impl Recur {
         None
     }
 
+    /// Occurrence qui suit celle du `due` quand on la termine (ou la saute) le `jour` : après
+    /// l'échéance et après ce jour, ou N jours après ce jour pour une règle « après avoir coché ».
+    pub fn suivante(&self, due: NaiveDate, jour: NaiveDate) -> Option<NaiveDate> {
+        if !self.apres {
+            return self.next_after(due, due.max(jour));
+        }
+        let n = self.every.max(1);
+        let d = match self.kind {
+            Kind::Day => jour.checked_add_days(Days::new(n as u64)),
+            Kind::Week(_) => jour.checked_add_days(Days::new(7 * n as u64)),
+            Kind::Month(_) | Kind::MonthNth(..) => jour.checked_add_months(Months::new(n)),
+            Kind::Year(..) => jour.checked_add_months(Months::new(12 * n)),
+        }?;
+        self.until.is_none_or(|u| d <= u).then_some(d)
+    }
+
     /// Première occurrence aujourd'hui ou après : la prochaine date de la règle, sans attendre
     /// l'intervalle (« toutes les 2 semaines le mardi » commence mardi prochain).
     pub fn first_from(&self, from: NaiveDate) -> Option<NaiveDate> {
@@ -135,6 +153,9 @@ impl Recur {
     /// mercredi », « chaque mois » « le 17 », « chaque année » « le 17 décembre » (sans dérive
     /// d'un mois court au suivant).
     pub fn pinned(mut self, due: NaiveDate) -> Recur {
+        if self.apres {
+            return self; // seule la durée compte
+        }
         self.kind = match self.kind {
             Kind::Week(0) => Kind::Week(1 << due.weekday().num_days_from_monday()),
             Kind::Month(0) => Kind::Month(due.day() as i8),
@@ -148,6 +169,10 @@ impl Recur {
     pub fn describe(&self, anchor: NaiveDate) -> String {
         let n = self.every.max(1);
         let mut s = match self.kind {
+            Kind::Day if self.apres => tr!("{n} jour après avoir coché|{n} jours après avoir coché", n = n),
+            Kind::Week(_) if self.apres => tr!("{n} semaine après avoir coché|{n} semaines après avoir coché", n = n),
+            Kind::Month(_) | Kind::MonthNth(..) if self.apres => tr!("{n} mois après avoir coché|{n} mois après avoir coché", n = n),
+            Kind::Year(..) if self.apres => tr!("{n} an après avoir coché|{n} ans après avoir coché", n = n),
             Kind::Day if n == 1 => tr!("tous les jours").to_string(),
             Kind::Day => tr!("tous les {n} jours", n = n),
             Kind::Week(m) if m == OUVRES && n == 1 => tr!("les jours ouvrés").to_string(),
@@ -311,6 +336,24 @@ mod tests {
         // toutes les 3 semaines : le rythme du départ est gardé
         let r3 = Recur::new(Kind::Week(0), 3);
         assert_eq!(r3.next_after(d(2026, 12, 2), d(2027, 1, 20)), Some(d(2027, 2, 3)));
+    }
+
+    #[test]
+    fn apres_avoir_coche() {
+        let r = |k, n| Recur { apres: true, ..Recur::new(k, n) };
+        // en retard, en avance ou à l'heure : seul le jour de la coche compte
+        for due in [d(2026, 12, 1), d(2026, 12, 19), d(2026, 12, 30)] {
+            assert_eq!(r(Kind::Day, 10).suivante(due, d(2026, 12, 19)), Some(d(2026, 12, 29)));
+        }
+        assert_eq!(r(Kind::Week(0), 2).suivante(d(2026, 12, 1), d(2026, 12, 19)), Some(d(2027, 1, 2)));
+        assert_eq!(r(Kind::Month(0), 1).suivante(d(2026, 12, 1), d(2027, 1, 31)), Some(d(2027, 2, 28)));
+        assert_eq!(r(Kind::Year(0, 0), 1).suivante(d(2026, 12, 1), d(2028, 2, 29)), Some(d(2029, 2, 28)));
+        let mut fin = r(Kind::Day, 10);
+        fin.until = Some(d(2026, 12, 28));
+        assert_eq!(fin.suivante(d(2026, 12, 1), d(2026, 12, 19)), None);
+        assert_eq!(r(Kind::Week(0), 1).pinned(d(2026, 12, 19)), r(Kind::Week(0), 1));
+        assert_eq!(r(Kind::Day, 1).describe(d(2026, 12, 19)), "1 jour après avoir coché");
+        assert_eq!(r(Kind::Month(0), 3).describe(d(2026, 12, 19)), "3 mois après avoir coché");
     }
 
     #[test]

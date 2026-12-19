@@ -2,7 +2,7 @@
 
 use crate::recur::Recur;
 use crate::sound::Sound;
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use socle::tr;
 use std::path::Path;
@@ -13,6 +13,8 @@ pub const DEFAULT_LIST: u64 = 1;
 pub const DATA_VERSION: u32 = 2;
 /// Une occurrence terminée d'une série est effacée au bout de ce nombre de jours.
 const HISTORY_DAYS: i64 = 30;
+/// La corbeille garde les tâches et listes supprimées pendant ce nombre de jours.
+pub const CORBEILLE_JOURS: i64 = 30;
 /// Une tâche terminée reste à sa place (et annulable) pendant ce délai.
 pub const UNDO_SECS: i64 = 5;
 
@@ -76,6 +78,15 @@ pub struct List {
     pub name: String,
     /// nom d'icône (voir `app::LIST_ICONS`)
     pub icon: String,
+}
+
+/// Une suppression : une tâche seule, ou une liste et ses tâches.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Jetee {
+    pub le: NaiveDateTime,
+    pub liste: Option<List>,
+    pub taches: Vec<Task>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -147,11 +158,13 @@ pub struct Data {
     pub suggested_on: Option<NaiveDate>,
     /// secondes de pomodoro en session libre (sans tâche)
     pub free_spent: u64,
+    /// tâches et listes supprimées, la plus récente à la fin
+    pub corbeille: Vec<Jetee>,
 }
 
 impl Default for Data {
     fn default() -> Self {
-        Data { version: DATA_VERSION, next_id: 2, lists: vec![List { id: DEFAULT_LIST, name: "Tâches".into(), icon: "maison".into() }], tasks: Vec::new(), settings: Settings::default(), suggested_on: None, free_spent: 0 }
+        Data { version: DATA_VERSION, next_id: 2, lists: vec![List { id: DEFAULT_LIST, name: "Tâches".into(), icon: "maison".into() }], tasks: Vec::new(), settings: Settings::default(), suggested_on: None, free_spent: 0, corbeille: Vec::new() }
     }
 }
 
@@ -206,6 +219,14 @@ impl Task {
     pub fn steps_done(&self) -> usize {
         self.steps.iter().filter(|s| s.done).count()
     }
+    /// Occurrence neuve au jour `due` : rappel à la même heure, étapes décochées, compteur à zéro.
+    fn repartir(&mut self, due: NaiveDate) {
+        self.done_at = None;
+        self.due = Some(due);
+        self.remind = self.remind.map(|r| due.and_time(r.time()));
+        (self.reminded, self.my_day, self.repeat_day, self.spawned, self.period, self.count) = (false, None, None, None, None, 0);
+        self.steps.iter_mut().for_each(|s| s.done = false);
+    }
     /// Index de la prochaine étape à faire (mode une à une).
     pub fn next_step(&self) -> Option<usize> {
         self.steps.iter().position(|s| !s.done)
@@ -252,13 +273,43 @@ impl Data {
         self.find_list(name).unwrap_or_else(|| self.add_list(name))
     }
 
-    /// Supprime une liste et ses tâches (jamais la liste par défaut).
-    pub fn remove_list(&mut self, id: u64) -> bool {
+    /// Met une liste et ses tâches à la corbeille (jamais la liste par défaut).
+    pub fn remove_list(&mut self, id: u64, now: NaiveDateTime) -> bool {
         if id == DEFAULT_LIST {
             return false;
         }
-        self.lists.retain(|l| l.id != id);
-        self.tasks.retain(|t| t.list != id);
+        let Some(i) = self.lists.iter().position(|l| l.id == id) else { return false };
+        let liste = self.lists.remove(i);
+        let (taches, reste) = std::mem::take(&mut self.tasks).into_iter().partition(|t| t.list == id);
+        self.tasks = reste;
+        self.corbeille.push(Jetee { le: now, liste: Some(liste), taches });
+        true
+    }
+
+    /// Met une tâche à la corbeille.
+    pub fn remove_task(&mut self, id: u64, now: NaiveDateTime) -> bool {
+        let Some(i) = self.tasks.iter().position(|t| t.id == id) else { return false };
+        let t = self.tasks.remove(i);
+        self.corbeille.push(Jetee { le: now, liste: None, taches: vec![t] });
+        true
+    }
+
+    /// Sort de la corbeille la tâche ou la liste `id` (la liste revient avec ses tâches ; une
+    /// tâche dont la liste n'existe plus va dans la liste par défaut).
+    pub fn restaurer(&mut self, id: u64) -> bool {
+        let est = |j: &Jetee| match &j.liste {
+            Some(l) => l.id == id,
+            None => j.taches.iter().any(|t| t.id == id),
+        };
+        let Some(i) = self.corbeille.iter().rposition(est) else { return false };
+        let j = self.corbeille.remove(i);
+        self.lists.extend(j.liste);
+        for mut t in j.taches {
+            if self.list(t.list).is_none() {
+                t.list = DEFAULT_LIST;
+            }
+            self.tasks.push(t);
+        }
         true
     }
 
@@ -400,21 +451,59 @@ impl Data {
         let today = now.date();
         let Some(t) = self.get(id).filter(|t| t.spawned.is_none()) else { return };
         let Some(rule) = t.repeat.clone() else { return };
-        let anchor = t.due.unwrap_or(today);
-        let Some(next) = rule.next_after(anchor, anchor.max(today)) else { return };
+        let Some(next) = rule.suivante(t.due.unwrap_or(today), today) else { return };
         let mut n = t.clone();
         let new_id = self.fresh_id();
         n.id = new_id;
-        n.done_at = None;
-        n.due = Some(next);
-        n.remind = n.remind.map(|r| next.and_time(r.time()));
-        (n.reminded, n.my_day, n.repeat_day, n.spawned, n.period) = (false, None, None, None, None);
-        n.steps.iter_mut().for_each(|s| s.done = false);
-        (n.count, n.spent, n.created, n.touched) = (0, 0, now, now);
+        n.repartir(next);
+        (n.spent, n.created, n.touched) = (0, now, now);
         self.tasks.push(n);
         if let Some(t) = self.get_mut(id) {
             t.spawned = Some(new_id);
         }
+    }
+
+    /// Série : passe l'occurrence en cours sans la cocher (une occurrence en retard avance à la
+    /// prochaine, aujourd'hui compris). None s'il n'y a pas de série, ou plus d'occurrence après.
+    pub fn sauter(&mut self, id: u64, now: NaiveDateTime) -> Option<NaiveDate> {
+        let today = now.date();
+        let t = self.get_mut(id).filter(|t| !t.is_done())?;
+        let due = t.due.unwrap_or(today);
+        let r = t.repeat.as_ref()?;
+        let next = r.suivante(due, if r.apres { due.max(today) } else { today.pred_opt()? })?;
+        t.repartir(next);
+        t.touched = now;
+        self.roll(today);
+        Some(next)
+    }
+
+    /// Série en pause : la prochaine occurrence est la première à partir de `jusqu`.
+    pub fn pause(&mut self, id: u64, jusqu: NaiveDate, now: NaiveDateTime) -> Option<NaiveDate> {
+        let t = self.get_mut(id).filter(|t| !t.is_done())?;
+        let due = t.due.unwrap_or(now.date());
+        let r = t.repeat.as_ref()?;
+        if due >= jusqu {
+            return Some(due);
+        }
+        let next = if r.apres { Some(jusqu).filter(|j| r.until.is_none_or(|u| *j <= u)) } else { r.next_after(due, jusqu.pred_opt()?) }?;
+        t.repartir(next);
+        t.touched = now;
+        self.roll(now.date());
+        Some(next)
+    }
+
+    /// Reporte au jour `d`. Avec une heure, c'est surtout le rappel qui bouge : l'échéance ne suit
+    /// que si elle serait dépassée. Sans heure, l'échéance change et le rappel garde son heure.
+    pub fn reporter(&mut self, id: u64, d: NaiveDate, h: Option<NaiveTime>, now: NaiveDateTime) -> bool {
+        let Some(t) = self.get_mut(id) else { return false };
+        if h.is_none() || t.due.is_some_and(|x| x < d) {
+            t.due = Some(d);
+        }
+        if let Some(h) = h.or(t.remind.map(|r| r.time())) {
+            (t.remind, t.reminded) = (Some(d.and_time(h)), false);
+        }
+        t.touched = now;
+        true
     }
 
     /// Changement de jour ou de semaine : les compteurs à remise à zéro repartent.
@@ -441,6 +530,7 @@ impl Data {
         }
         // occurrences terminées depuis longtemps : plus d'historique à garder
         self.tasks.retain(|t| t.spawned.is_none() || t.done_at.is_none_or(|d| (today - d.date()).num_days() <= HISTORY_DAYS));
+        self.corbeille.retain(|j| (today - j.le.date()).num_days() <= CORBEILLE_JOURS);
     }
 
     /// Rappels arrivés à échéance et pas encore notifiés (marqués notifiés).
@@ -681,6 +771,52 @@ mod tests {
     }
 
     #[test]
+    fn sauter_et_mettre_en_pause() {
+        let mut d = Data::default();
+        let jour = |j: u32| at(j, 0).date(); // novembre 2026, le 25 est un mercredi
+        let id = d.add_text("standup tous les jours ouvrés à 9h", DEFAULT_LIST, at(25, 8)).unwrap();
+        assert_eq!(d.sauter(id, at(25, 8)), Some(jour(26)));
+        let t = d.get(id).unwrap();
+        assert_eq!((t.due, t.remind, t.in_my_day(jour(25))), (Some(jour(26)), Some(at(26, 9)), false));
+        assert_eq!(d.tasks.len(), 1, "sauter ne laisse pas de trace");
+        // en retard depuis jeudi : sauter le samedi 28 mène au lundi 30 ; le lundi, à lundi
+        d.get_mut(id).unwrap().due = Some(jour(26));
+        assert_eq!(d.sauter(id, at(30, 8)), Some(jour(30)));
+        assert!(d.get(id).unwrap().in_my_day(jour(30)), "l'occurrence du jour entre dans Ma journée");
+        // pause : première occurrence à partir de la date, samedi 12 décembre -> lundi 14
+        let sam = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        assert_eq!(d.pause(id, sam, at(30, 8)), NaiveDate::from_ymd_opt(2026, 12, 14));
+        assert_eq!(d.pause(id, sam, at(30, 8)), NaiveDate::from_ymd_opt(2026, 12, 14), "déjà après : rien ne bouge");
+        // après avoir coché : 10 jours après la coche, même en retard
+        let a = d.add_text("filtre tous les 10 jours après avoir coché", DEFAULT_LIST, at(1, 8)).unwrap();
+        d.toggle(a, at(15, 8));
+        let n = d.get(a).unwrap().spawned.unwrap();
+        assert_eq!(d.get(n).unwrap().due, Some(jour(25)));
+        assert_eq!(d.sauter(n, at(16, 8)), NaiveDate::from_ymd_opt(2026, 12, 5));
+        assert_eq!(d.pause(n, sam, at(16, 8)), Some(sam));
+        // fin de série, ou pas de série : rien
+        let f = d.add_text("cours tous les jours jusqu'au 26/11/2026", DEFAULT_LIST, at(25, 8)).unwrap();
+        assert_eq!((d.sauter(f, at(25, 8)), d.sauter(f, at(25, 8))), (Some(jour(26)), None));
+        let x = d.add_task(DEFAULT_LIST, "x", at(25, 8));
+        assert_eq!((d.sauter(x, at(25, 8)), d.pause(x, sam, at(25, 8))), (None, None));
+    }
+
+    #[test]
+    fn reporter_echeance_et_rappel() {
+        let mut d = Data::default();
+        let id = d.add_text("appeler 27/11/2026 18h", DEFAULT_LIST, at(25, 8)).unwrap();
+        d.get_mut(id).unwrap().reminded = true;
+        // une heure plus tard : l'échéance, plus loin, ne recule pas
+        d.reporter(id, at(25, 0).date(), Some(at(25, 9).time()), at(25, 8));
+        let t = d.get(id).unwrap();
+        assert_eq!((t.due, t.remind, t.reminded), (Some(at(27, 0).date()), Some(at(25, 9)), false));
+        // une date seule : échéance et rappel, à la même heure
+        d.reporter(id, at(30, 0).date(), None, at(25, 8));
+        let t = d.get(id).unwrap();
+        assert_eq!((t.due, t.remind), (Some(at(30, 0).date()), Some(at(30, 9))));
+    }
+
+    #[test]
     fn regler_une_serie() {
         use crate::recur::{Kind, Recur};
         let mut d = Data::default();
@@ -777,10 +913,21 @@ mod tests {
         d.move_to(b, DEFAULT_LIST);
         d.move_list(courses, DEFAULT_LIST);
         assert_eq!(d.lists[0].id, courses);
-        assert!(!d.remove_list(DEFAULT_LIST));
+        assert!(!d.remove_list(DEFAULT_LIST, at(25, 8)));
         d.add_task(courses, "beurre", at(25, 8));
-        assert!(d.remove_list(courses));
+        assert!(d.remove_list(courses, at(25, 8)));
         assert_eq!(d.tasks.len(), 3);
+        // corbeille : la liste revient avec sa tâche ; une tâche seule aussi ; 30 jours de garde
+        assert!(d.restaurer(courses) && d.tasks.len() == 4 && d.corbeille.is_empty());
+        let beurre = d.tasks[3].id;
+        assert!(d.remove_task(beurre, at(25, 8)) && d.remove_list(courses, at(25, 9)));
+        assert!(d.restaurer(beurre) && !d.restaurer(beurre));
+        assert_eq!(d.get(beurre).unwrap().list, DEFAULT_LIST, "sa liste n'existe plus");
+        d.roll(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap());
+        assert_eq!(d.corbeille.len(), 1);
+        d.roll(NaiveDate::from_ymd_opt(2026, 12, 26).unwrap());
+        assert!(d.corbeille.is_empty());
+        assert!(d.remove_task(beurre, at(25, 8)));
         // relecture tolérante : champs manquants = défaut
         let j: Data = serde_json::from_str(r#"{"tasks":[{"id":9,"title":"x"}]}"#).unwrap();
         assert_eq!(j.tasks[0].list, 0);
