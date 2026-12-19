@@ -200,6 +200,9 @@ impl Runner {
     /// rappels attendent la fin d'un plein écran.
     fn petites(&mut self, el: &ActiveEventLoop) -> bool {
         let Some(a) = self.app.as_ref() else { return false };
+        if self.visible && self.frames == 0 {
+            return false; // thème et police sont adoptés à la première image
+        }
         // règle n° 0 : en essai, seulement si on le demande (et alors invisibles)
         let test = socle::testmode::enabled();
         let mut attend = false;
