@@ -722,8 +722,16 @@ mod essai_maj {
         u.install(&r, &|_| {}).expect("installation");
     }
 
+    /// Sans console : elle prendrait le focus, même sur un jeu en plein écran.
+    fn commande(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new(exe);
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        c
+    }
+
     fn sha256(exe: &std::path::Path) -> String {
-        let o = Command::new("certutil").args(["-hashfile"]).arg(exe).arg("SHA256").output().expect("certutil");
+        let o = commande("certutil").args(["-hashfile"]).arg(exe).arg("SHA256").output().expect("certutil");
         String::from_utf8_lossy(&o.stdout).lines().nth(1).unwrap_or("").replace(' ', "").to_lowercase()
     }
 
@@ -741,7 +749,7 @@ mod essai_maj {
         let env = |c: &mut Command| {
             c.env("SOCLE_TEST", "1").env("APPDATA", &profil).env("LOCALAPPDATA", &profil).env("TACHES_DIR", profil.join("donnees"));
         };
-        let mut c = Command::new(&exe);
+        let mut c = commande(&exe);
         c.args(["--exact", "essai_maj::essai_maj_etape", "--ignored", "--nocapture", "--test-threads=1"]).env("TACHES_ESSAI_MAJ", "1");
         env(&mut c);
         assert!(c.status().unwrap().success(), "étape 2 en échec");
@@ -750,7 +758,7 @@ mod essai_maj {
         if let Ok(attendue) = std::env::var("TACHES_SHA") {
             assert_eq!(empreinte, attendue.to_lowercase(), "l'exe obtenu n'est pas celui publié");
         }
-        let mut c = Command::new(&exe);
+        let mut c = commande(&exe);
         env(&mut c);
         let mut enfant = c.stdin(Stdio::null()).spawn().expect("lancement");
         std::thread::sleep(Duration::from_secs(10));

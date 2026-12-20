@@ -1789,7 +1789,7 @@ fn documents() -> Option<PathBuf> {
 fn montrer_dossier(p: &std::path::Path, fichier: bool) {
     use std::os::windows::process::CommandExt;
     if !socle::testmode::enabled() {
-        let _ = std::process::Command::new("explorer.exe").raw_arg(format!("{}\"{}\"", if fichier { "/select," } else { "" }, p.display())).spawn();
+        let _ = std::process::Command::new("explorer.exe").creation_flags(0x0800_0000).raw_arg(format!("{}\"{}\"", if fichier { "/select," } else { "" }, p.display())).spawn();
     }
 }
 
