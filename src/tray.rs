@@ -20,6 +20,9 @@ pub enum Event {
     Quit,
     /// sortie de veille ou heure changée : les rappels prévus entre-temps sont dus
     Reveil,
+    /// session verrouillée, ou PC mis en veille
+    Absent { verrou: bool },
+    Deverrouille,
     /// raccourci global : petite fenêtre de saisie
     Saisie,
     /// raccourci refusé par Windows (déjà pris par une autre appli)
@@ -102,9 +105,9 @@ fn menu(hwnd: HWND) {
         AppendMenuW(m, MF_STRING, 1, wide(tr!("Ouvrir Tasks")).as_ptr());
         AppendMenuW(m, MF_STRING, 2, wide(tr!("Nouvelle tâche")).as_ptr());
         AppendMenuW(m, MF_STRING, 7, wide(tr!("Saisie rapide")).as_ptr());
-        AppendMenuW(m, MF_STRING, 3, wide(tr!("Pomodoro : démarrer / arrêter")).as_ptr());
+        AppendMenuW(m, MF_STRING, 3, wide(tr!("Pomodoro")).as_ptr());
         if DODO.load(std::sync::atomic::Ordering::Relaxed) {
-            AppendMenuW(m, MF_STRING, 5, wide(tr!("Dodo : fin de journée")).as_ptr());
+            AppendMenuW(m, MF_STRING, 5, wide(tr!("Dodo")).as_ptr());
         }
         let maj = MAJ.lock().ok().and_then(|m| m.clone());
         if let Some(v) = maj {
@@ -182,6 +185,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             send(Event::Reveil);
             1
         }
+        WM_POWERBROADCAST if wp as u32 == PBT_APMSUSPEND => {
+            send(Event::Absent { verrou: false });
+            1
+        }
+        WM_WTSSESSION_CHANGE => {
+            match wp as u32 {
+                WTS_SESSION_LOCK => send(Event::Absent { verrou: true }),
+                WTS_SESSION_UNLOCK => send(Event::Deverrouille),
+                _ => {}
+            }
+            0
+        }
         WM_TIMECHANGE => {
             send(Event::Reveil);
             0
@@ -215,6 +230,7 @@ pub fn start(sink: Sink) {
             }
             HWND_TRAY.store(hwnd as isize, Ordering::Relaxed);
             icon(hwnd, true);
+            windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(hwnd, windows_sys::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION);
             PostMessageW(hwnd, WM_TOUCHE, 0, 0);
             PostMessageW(hwnd, WM_NOTIFY_NOW, 0, 0); // rappel échu avant que l'icône existe
             let mut msg: MSG = std::mem::zeroed();
@@ -307,13 +323,22 @@ mod tests {
     fn sortie_de_veille_reveille_l_appli() {
         let (tx, rx) = std::sync::mpsc::channel();
         *SINK.lock().unwrap() = Some(Box::new(move |e| {
-            let _ = tx.send(matches!(e, Event::Reveil));
+            let _ = tx.send(match e {
+                Event::Reveil => "reveil",
+                Event::Absent { verrou: true } => "verrou",
+                Event::Absent { .. } => "veille",
+                Event::Deverrouille => "retour",
+                _ => "autre",
+            });
         }));
         unsafe {
             wndproc(std::ptr::null_mut(), WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as WPARAM, 0);
             wndproc(std::ptr::null_mut(), WM_TIMECHANGE, 0, 0);
+            wndproc(std::ptr::null_mut(), WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as WPARAM, 0);
+            wndproc(std::ptr::null_mut(), WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as WPARAM, 0);
+            wndproc(std::ptr::null_mut(), WM_POWERBROADCAST, PBT_APMSUSPEND as WPARAM, 0);
         }
         *SINK.lock().unwrap() = None;
-        assert_eq!(rx.iter().collect::<Vec<_>>(), [true, true]);
+        assert_eq!(rx.iter().collect::<Vec<_>>(), ["reveil", "reveil", "verrou", "retour", "veille"]);
     }
 }

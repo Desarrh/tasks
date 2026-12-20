@@ -6,6 +6,7 @@ mod capture;
 mod cli;
 mod export;
 mod historique;
+mod liens;
 mod model;
 mod nlp;
 mod petite;
@@ -69,7 +70,7 @@ struct Runner {
     /// prochaine recherche de mise à jour fenêtre cachée
     maj_cache: Instant,
     /// rappels déjà dessinés dans leur petite fenêtre
-    rappels_vus: Vec<u64>,
+    rappels_vus: (Vec<u64>, Option<i64>),
     /// un échec d'installation a déjà été annoncé
     echec_dit: bool,
     /// première image à vide faite (egui n'a pas de polices avant) ; ses textures attendent la première vraie image
@@ -206,7 +207,7 @@ impl Runner {
         // règle n° 0 : en essai, seulement si on le demande (et alors invisibles)
         let test = socle::testmode::enabled();
         let mut attend = false;
-        for (genre, voulue) in [(petite::Genre::Saisie, a.saisie_ouverte), (petite::Genre::Rappels, !a.data.rappels.is_empty() && (!test || std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "rappels")))] {
+        for (genre, voulue) in [(petite::Genre::Saisie, a.saisie_ouverte), (petite::Genre::Rappels, (!a.data.rappels.is_empty() || a.absence_min().is_some()) && (!test || std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "rappels" || e == "absence")))] {
             let i = self.petites.iter().position(|p| p.genre == genre);
             match (i, voulue) {
                 (Some(i), false) => {
@@ -221,12 +222,12 @@ impl Runner {
                         self.petites.push(p);
                     }
                 }
-                (Some(_), true) if genre == petite::Genre::Rappels && self.rappels_vus != a.data.rappels => self.petites.iter().filter(|p| p.genre == genre).for_each(|p| p.window.request_redraw()),
+                (Some(_), true) if genre == petite::Genre::Rappels && (self.rappels_vus.0 != a.data.rappels || self.rappels_vus.1 != a.absence_min()) => self.petites.iter().filter(|p| p.genre == genre).for_each(|p| p.window.request_redraw()),
                 _ => {}
             }
         }
-        if self.rappels_vus != a.data.rappels {
-            self.rappels_vus.clone_from(&a.data.rappels);
+        if self.rappels_vus.0 != a.data.rappels || self.rappels_vus.1 != a.absence_min() {
+            self.rappels_vus = (a.data.rappels.clone(), a.absence_min());
         }
         attend
     }
@@ -314,7 +315,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         let attrs = Window::default_attributes()
             .with_title("Tasks")
             .with_inner_size(LogicalSize::new(1080.0, 700.0))
-            .with_min_inner_size(LogicalSize::new(560.0, 360.0))
+            .with_min_inner_size(LogicalSize::new(340.0, 360.0))
             .with_window_icon(window_icon())
             .with_visible(false)
             .with_active(false);
@@ -323,7 +324,8 @@ impl ApplicationHandler<UserEvent> for Runner {
             socle::testmode::hide(hwnd_of(&window));
             // essais : `TACHES_ECHELLE=1.25` → 1280 × 800 points à cette échelle (cadrage des maquettes)
             if let Some(e) = std::env::var("TACHES_ECHELLE").ok().and_then(|v| v.parse::<f32>().ok()) {
-                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new((1280.0 * e) as u32, (800.0 * e) as u32));
+                let l = std::env::var("TACHES_LARGEUR").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1280.0);
+                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new((l * e) as u32, (800.0 * e) as u32));
                 self.ctx.set_zoom_factor(e / window.scale_factor() as f32);
             }
         }
@@ -387,7 +389,10 @@ impl ApplicationHandler<UserEvent> for Runner {
                 && let Some(a) = self.app.as_mut() {
                     match self.petites[i].genre {
                         petite::Genre::Saisie => a.saisie_ouverte = false,
-                        petite::Genre::Rappels => a.data.rappels.clear(),
+                        petite::Genre::Rappels => {
+                            a.absence = None;
+                            a.data.rappels.clear();
+                        }
                     }
                 }
             return;
@@ -456,6 +461,16 @@ impl ApplicationHandler<UserEvent> for Runner {
                 tray::Event::ToucheIndisponible => {
                     if let Some(a) = self.app.as_mut() {
                         a.saisie_prise = true;
+                    }
+                }
+                tray::Event::Absent { verrou } => {
+                    if let Some(a) = self.app.as_mut() {
+                        a.absent(app::now(), verrou);
+                    }
+                }
+                tray::Event::Deverrouille => {
+                    if let Some(a) = self.app.as_mut() {
+                        a.de_retour();
                     }
                 }
                 tray::Event::Reveil => {} // `about_to_wait` suit : rappels échus, jour suivant
@@ -661,7 +676,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Vec::new(), echec_dit: false, amorce: None, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
+    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Default::default(), echec_dit: false, amorce: None, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
     let _ = event_loop.run_app(&mut runner);
 }
 

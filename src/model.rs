@@ -506,6 +506,18 @@ impl Data {
         Some(next)
     }
 
+    /// Tâche en retard remise à aujourd'hui ; un rappel garde son heure et sonnera s'il est à venir.
+    pub fn rattraper(&mut self, id: u64, today: NaiveDate, now: NaiveDateTime) {
+        let Some(t) = self.get_mut(id) else { return };
+        if t.due.is_some() || t.remind.is_none() {
+            t.due = Some(today);
+        }
+        if let Some(r) = t.remind.map(|r| today.and_time(r.time())) {
+            (t.remind, t.reminded) = (Some(r), r <= now);
+        }
+        t.touched = now;
+    }
+
     /// Reporte au jour `d`. Avec une heure, c'est surtout le rappel qui bouge : l'échéance ne suit
     /// que si elle serait dépassée. Sans heure, l'échéance change et le rappel garde son heure.
     pub fn reporter(&mut self, id: u64, d: NaiveDate, h: Option<NaiveTime>, now: NaiveDateTime) -> bool {

@@ -105,6 +105,19 @@ impl Pomo {
     }
 }
 
+/// Sans souris ni clavier pendant ce temps, le travail du pomodoro se met en pause.
+const INACTIF: u64 = 5 * 60;
+
+/// Le minuteur est figé à `reste`, son état au début de l'absence.
+pub struct Absence {
+    depuis: NaiveDateTime,
+    reste: Duration,
+    /// session verrouillée : seul le déverrouillage compte comme un retour
+    verrou: bool,
+    /// revenu : durée de l'absence, en attente de « garder ou jeter »
+    duree: Option<CDur>,
+}
+
 #[derive(Default)]
 pub struct Out {
     pub hide: bool,
@@ -130,6 +143,8 @@ enum Act {
     AddSuggestion(u64),
     Sauter(u64),
     Restaurer(u64),
+    /// ces tâches en retard passent à aujourd'hui
+    Rattraper(Vec<u64>),
 }
 
 pub struct App {
@@ -174,6 +189,14 @@ pub struct App {
     help: bool,
     settings_open: bool,
     show_done: bool,
+    /// mise en page de la dernière image : rail caché, rail ouvert à la demande, détail en pleine
+    /// largeur, et demandé par un clic (les flèches, elles, restent dans la liste)
+    sans_rail: bool,
+    rail_ouvert: bool,
+    volet_plein: bool,
+    detail_ouvert: bool,
+    /// travail interrompu par une absence (PC verrouillé, en veille ou sans activité)
+    pub absence: Option<Absence>,
     /// saisie rapide : texte en cours, fenêtre demandée, raccourci refusé par Windows
     saisie_text: String,
     pub saisie_ouverte: bool,
@@ -291,6 +314,11 @@ impl App {
             settings_open: false,
             show_done: false,
             show_hidden: false,
+            sans_rail: false,
+            rail_ouvert: false,
+            volet_plein: false,
+            detail_ouvert: false,
+            absence: None,
             saisie_text: String::new(),
             saisie_ouverte: false,
             saisie_prise: false,
@@ -341,7 +369,7 @@ impl App {
     fn save_tick(&mut self) -> Option<Duration> {
         if self.writer.as_ref().is_some_and(|h| h.is_finished())
             && let Some(Err(e)) = self.writer.take().and_then(|h| h.join().ok()) {
-                self.toasts.error(tr!("Enregistrement impossible : {e}", e = e));
+                self.toasts.error(tr!("Non enregistré : {e}", e = e));
                 // on réessaie dans 30 s (et à la fermeture)
                 let later = Instant::now() + Duration::from_secs(30);
                 self.dirty = Some((later, later));
@@ -460,6 +488,25 @@ impl App {
         }
         let midnight = (self.today + CDur::days(1)).and_hms_opt(0, 0, 1).unwrap_or(now);
         at((midnight - now).to_std().unwrap_or_default());
+        // absence : regardée seulement pendant un travail, ou en attendant le retour
+        match &self.absence {
+            Some(a) if a.duree.is_none() && !a.verrou => {
+                if inactif() < 3 {
+                    self.de_retour();
+                    changed = true;
+                }
+                at(Duration::from_secs(2));
+            }
+            None if self.pomo.as_ref().is_some_and(|p| p.running() && p.phase == Phase::Travail) => {
+                let s = inactif();
+                if s >= INACTIF {
+                    self.absent(now - CDur::seconds(s as i64), false);
+                    changed = true;
+                    at(Duration::from_secs(2));
+                }
+            }
+            _ => {}
+        }
         if let Some(p) = self.pomo.as_ref().filter(|p| p.running()) {
             if Instant::now() >= p.end {
                 self.pomo_next(false);
@@ -576,14 +623,14 @@ impl App {
         if let Some(t) = t {
             droite = self.data.list_name(t.list).to_string();
             if let Some(r) = t.remind.filter(|r| r.date() == self.today && !t.reminded) {
-                droite = tr!("{l} · rappel {h}", l = droite, h = r.format("%H:%M").to_string());
+                droite = format!("{droite} · {}", r.format("%H:%M"));
             }
         }
         let etape = t.and_then(|t| {
             let i = t.next_step()?;
-            Some((tr!("Étape {i} sur {n}", i = i + 1, n = t.steps.len()), t.steps[i].title.clone()))
+            Some((format!("{}/{}", i + 1, t.steps.len()), t.steps[i].title.clone()))
         });
-        let suite = if active && !running { tr!("en pause").to_string() } else { tr!("{n} min", n = len.as_secs() / 60) };
+        let suite = if active && !running { format!(" · {}", tr!("en pause")) } else { String::new() };
         let fin = match t {
             Some(t) if t.next_step().is_some() => tr!("Étape faite"),
             Some(t) if !t.is_done() => tr!("Terminer"),
@@ -597,13 +644,16 @@ impl App {
         // la palette du thème actuel (pas celle de la dernière image : fenêtre cachée, elle est périmée)
         let mut pal = self.hab.palette_base();
         pal.accent = self.hab.palette().accent;
+        // widget : le minuteur seulement s'il tourne, ou si cette tâche a été choisie pour lui
+        let pomo = active || !prochaine || (task.is_some() && task == self.pomo_task);
         widget::Vue {
             montrer,
+            pomo,
+            large: widget::LARGEUR * self.hab.apparence.taille_texte,
             pal,
             fond: s.widget_fond.clamp(0.0, 1.0),
             etiquette: match (t.is_some(), active) {
                 (true, true) => tr!("MAINTENANT"),
-                (true, false) => tr!("ENSUITE"),
                 _ => tr!("POMODORO"),
             }
             .to_string(),
@@ -611,7 +661,7 @@ impl App {
             titre: t.map_or(tr!("Session libre").to_string(), |t| t.title.clone()),
             etape,
             temps: format!("{:02}:{:02}", secs / 60, secs % 60),
-            phase: format!("{} {rank}/{every} · {suite}", Self::phase_name(phase)),
+            phase: format!("{} {rank}/{every}{suite}", Self::phase_name(phase)),
             progres: 1.0 - left.as_secs_f32() / len.as_secs_f32().max(1.0),
             boutons: [jeu.to_string(), if active { tr!("Passer").to_string() } else { String::new() }, fin.to_string()],
             echelle: self.hab.apparence.taille_texte,
@@ -628,12 +678,17 @@ impl App {
             _ => {
                 let task = self.pomo.as_ref().map_or(self.pomo_task, |p| p.task);
                 if let Some(id) = task {
-                    match self.data.get(id).and_then(|t| t.next_step()) {
-                        Some(k) => self.apply(Act::Step(id, k)),
-                        None => self.apply(Act::Toggle(id)),
-                    }
+                    self.avancer(id);
                 }
             }
+        }
+    }
+
+    /// Étape suivante faite, sinon tâche terminée.
+    fn avancer(&mut self, id: u64) {
+        match self.data.get(id).and_then(|t| t.next_step()) {
+            Some(k) => self.apply(Act::Step(id, k)),
+            None => self.apply(Act::Toggle(id)),
         }
     }
 
@@ -644,11 +699,11 @@ impl App {
                 self.touch();
             }
             widget::Event::Bouton(i) => {
-                // démarrer depuis le widget : sur la tâche qu'il montre
-                if self.pomo.is_none() {
-                    self.pomo_task = self.tache_widget();
+                // hors pomodoro, « Terminer » vaut pour la tâche montrée, sans lui attacher de minuteur
+                match self.tache_widget().filter(|_| self.pomo.is_none() && i == 2) {
+                    Some(id) => self.avancer(id),
+                    None => self.bouton_pomo(i),
                 }
-                self.bouton_pomo(i);
             }
             widget::Event::Deplace(x, y) => {
                 self.data.settings.widget_pos = Some((x, y));
@@ -657,7 +712,7 @@ impl App {
             widget::Event::ToucheIndisponible(i) => {
                 self.touche_prise[i.min(1)] = true;
                 let k = if i == 0 { &self.data.settings.widget_touche } else { &self.data.settings.widget_touche_main };
-                self.toasts.error(tr!("Raccourci {k} déjà pris par une autre appli", k = socle::i18n::keys(k)));
+                self.toasts.error(tr!("{k} déjà pris", k = socle::i18n::keys(k)));
             }
         }
     }
@@ -702,6 +757,7 @@ impl App {
 
     /// Arrêt (réinitialiser) : le temps de travail entamé est compté.
     fn pomo_stop(&mut self) {
+        self.absence = None;
         if let Some(p) = self.pomo.take() {
             self.credit(p.task, Self::worked(&p));
         }
@@ -710,6 +766,7 @@ impl App {
     /// Phase suivante : fin normale, ou « Passer » (`skip`, sans son).
     fn pomo_next(&mut self, skip: bool) {
         let Some(mut p) = self.pomo.take() else { return };
+        self.absence = None;
         self.credit(p.task, Self::worked(&p));
         if p.phase == Phase::Travail {
             p.cycles += 1;
@@ -728,8 +785,46 @@ impl App {
         }
     }
 
+    /// Le PC vient d'être verrouillé ou mis en veille, ou n'a plus servi depuis `depuis` : le
+    /// travail se fige comme il était à ce moment. Une pause continue : elle est faite pour ça.
+    pub fn absent(&mut self, depuis: NaiveDateTime, verrou: bool) {
+        if let Some(a) = self.absence.as_mut() {
+            a.verrou |= verrou && a.duree.is_none();
+            return;
+        }
+        let Some(p) = self.pomo.as_mut().filter(|p| p.running() && p.phase == Phase::Travail) else { return };
+        let reste = (p.left() + (now() - depuis).to_std().unwrap_or_default()).min(p.len);
+        p.paused = Some(reste);
+        self.absence = Some(Absence { depuis, reste, verrou, duree: None });
+    }
+
+    /// Retour : moins d'une minute, le travail reprend sans rien demander.
+    pub fn de_retour(&mut self) {
+        let Some(a) = self.absence.as_mut().filter(|a| a.duree.is_none()) else { return };
+        let duree = now() - a.depuis;
+        a.duree = Some(duree);
+        if duree.num_seconds() < 60 {
+            self.trancher(true);
+        }
+    }
+
+    /// Minutes d'absence à garder ou à jeter (None : rien à demander).
+    pub fn absence_min(&self) -> Option<i64> {
+        self.absence.as_ref()?.duree.map(|d| d.num_minutes().max(1))
+    }
+
+    /// `garder` : l'absence compte comme du travail. Sinon, on reprend où on en était.
+    fn trancher(&mut self, garder: bool) {
+        let Some(a) = self.absence.take() else { return };
+        let Some(p) = self.pomo.as_mut() else { return };
+        let duree = a.duree.filter(|_| garder).and_then(|d| d.to_std().ok()).unwrap_or_default();
+        p.paused = None;
+        p.end = Instant::now() + a.reste.saturating_sub(duree);
+    }
+
     /// Démarrer / Pause / Reprendre.
     fn pomo_play_pause(&mut self) {
+        self.absence = None; // reprise à la main : l'absence ne compte pas
         match self.pomo.as_mut() {
             None => {
                 let t = self.pomo_task.filter(|id| self.data.get(*id).is_some());
@@ -771,7 +866,7 @@ impl App {
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .spawn();
         if lance.is_ok() {
-            self.toasts.info(tr!("Bonne nuit : Pénombre passe en Nuit"));
+            self.toasts.info(tr!("Bonne nuit"));
         }
     }
 
@@ -779,6 +874,7 @@ impl App {
     pub fn pomodoro_toggle(&mut self) {
         if self.pomo.is_some() {
             self.pomo_stop();
+            self.pomo_task = None; // le widget revient à la prochaine tâche
             self.toasts.info(tr!("Pomodoro arrêté"));
             return;
         }
@@ -786,7 +882,7 @@ impl App {
         self.pomo_task = id;
         self.pomo_start(id);
         let sur = id.and_then(|i| self.data.get(i)).map_or(tr!("session libre").to_string(), |t| tr!("« {t} »", t = t.title));
-        self.toasts.info(tr!("Pomodoro : {m} min, {sur}", m = self.minutes(Phase::Travail), sur = sur));
+        self.toasts.info(tr!("Pomodoro : {m} min", m = self.minutes(Phase::Travail), sur = sur));
     }
 
     // ------------------------------------------------------------------ entrées externes
@@ -818,6 +914,16 @@ impl App {
                 self.new_text = tr!("beurre demain 18h #courses !").into();
             }
             Ok("suggestions") => self.suggest_open = true,
+            Ok("choisie") => {
+                self.view = View::Planned;
+                self.sel = self.data.tasks.iter().find(|t| t.sequential).map(|t| t.id);
+                self.detail_ouvert = true;
+            }
+            Ok("absence") => {
+                self.pomo_start(None);
+                self.absent(now() - CDur::minutes(12), false);
+                self.de_retour();
+            }
             Ok("masquees") => {
                 self.view = View::List(DEFAULT_LIST);
                 self.show_hidden = true;
@@ -981,7 +1087,15 @@ impl App {
     fn apply(&mut self, a: Act) {
         let n = now();
         match a {
-            Act::Select(id) => self.sel = Some(id),
+            Act::Select(id) => (self.sel, self.detail_ouvert) = (Some(id), true),
+            Act::Rattraper(ids) => {
+                let today = self.today;
+                for id in &ids {
+                    self.data.rattraper(*id, today, n);
+                }
+                self.detail_for = None;
+                self.touch();
+            }
             Act::Toggle(id) => {
                 if let Some(s) = self.data.toggle(id, n) {
                     self.ding(s);
@@ -1019,7 +1133,7 @@ impl App {
             Act::Delete(id) => {
                 if let Some(titre) = self.data.get(id).map(|t| t.title.clone()) {
                     self.data.remove_task(id, n);
-                    self.toasts.info(tr!("« {t} » supprimée — Ctrl+Z pour annuler", t = titre));
+                    self.toasts.info(tr!("Supprimée : {t}", t = titre));
                     if self.sel == Some(id) {
                         self.sel = None;
                     }
@@ -1032,7 +1146,7 @@ impl App {
             Act::Sauter(id) => {
                 match self.data.sauter(id, n) {
                     Some(d) => self.toasts.info(tr!("Prochaine fois : {d}", d = nlp::describe(d, None, self.today))),
-                    None => self.toasts.info(tr!("C'était la dernière fois")),
+                    None => self.toasts.info(tr!("Dernière fois")),
                 }
                 self.detail_for = None;
                 self.touch();
@@ -1040,13 +1154,14 @@ impl App {
             Act::Restaurer(id) => {
                 if self.data.restaurer(id) {
                     let titre = self.data.get(id).map(|t| t.title.clone()).or(self.data.list(id).map(|l| l.name.clone())).unwrap_or_default();
-                    self.toasts.ok(tr!("« {t} » restaurée", t = titre));
+                    self.toasts.ok(tr!("Restaurée : {t}", t = titre));
                     self.touch();
                 }
             }
             Act::Pomo(id) => {
                 if self.pomo.as_ref().is_some_and(|p| p.task == Some(id)) {
                     self.pomo_stop();
+                    self.pomo_task = None;
                 } else {
                     self.pomo_task = Some(id);
                     self.pomo_start(Some(id));
@@ -1084,8 +1199,8 @@ impl App {
         self.hist_gen = self.generation; // l'annulation n'est pas une action de plus
         self.detail_for = None;
         self.toasts.info(match (f.nombre, refaire) {
-            (0 | 1, false) => tr!("Annulé : « {t} »", t = f.titre),
-            (0 | 1, true) => tr!("Refait : « {t} »", t = f.titre),
+            (0 | 1, false) => tr!("Annulé : {t}", t = f.titre),
+            (0 | 1, true) => tr!("Refait : {t}", t = f.titre),
             (n, false) => tr!("Annulé : {n} tâche|Annulé : {n} tâches", n = n),
             (n, true) => tr!("Refait : {n} tâche|Refait : {n} tâches", n = n),
         });
@@ -1140,6 +1255,7 @@ impl App {
             self.prev_view = self.view;
         }
         self.view = v;
+        self.rail_ouvert = false;
         self.sel = None;
         if v != View::MyDay {
             self.suggest_open = false;
@@ -1224,6 +1340,10 @@ impl App {
         (act.iter().map(|t| t.id).collect(), done.iter().map(|t| t.id).collect())
     }
 
+    fn en_retard(&self, t: &Task) -> bool {
+        !t.is_done() && t.due.or(t.remind.map(|r| r.date())).is_some_and(|d| d < self.today)
+    }
+
     fn planned_group(&self, t: &Task) -> &'static str {
         let Some(d) = t.due.or(t.remind.map(|r| r.date())) else { return tr!("Sans date") };
         let today = self.today;
@@ -1258,35 +1378,36 @@ impl App {
         let sel = self.sel.is_some();
         let mut c = vec![
             Command::new("new", tr!("Nouvelle tâche")).group(tr!("Tâches")).keys("Ctrl+N").icon(Icon::Plus),
-            Command::new("saisie", tr!("Saisie rapide (partout)")).group(tr!("Tâches")).keys(&self.data.settings.saisie_touche).icon(Icon::Plus),
-            Command::new("toggle", tr!("Cocher / décocher (compteur : +1)")).group(tr!("Tâches")).keys("Espace").icon(Icon::Check).enabled(sel),
+            Command::new("saisie", tr!("Saisie rapide")).group(tr!("Tâches")).keys(&self.data.settings.saisie_touche).icon(Icon::Plus),
+            Command::new("toggle", tr!("Cocher")).group(tr!("Tâches")).keys("Espace").icon(Icon::Check).enabled(sel),
             Command::new("back", tr!("Compteur : -1")).group(tr!("Tâches")).keys("Maj+Espace").enabled(sel),
-            Command::new("myday", tr!("Ajouter à / retirer de Ma journée")).group(tr!("Tâches")).keys("Ctrl+D").icon(Icon::Sun).enabled(sel),
+            Command::new("myday", tr!("Ajouter à Ma journée")).group(tr!("Tâches")).keys("Ctrl+D").icon(Icon::Sun).enabled(sel),
             Command::new("star", tr!("Important")).group(tr!("Tâches")).keys("Ctrl+I").icon(Icon::Star).enabled(sel),
             Command::new("due", tr!("Échéance…")).group(tr!("Tâches")).keys("Ctrl+T").icon(Icon::Clock).enabled(sel),
-            Command::new("edit", tr!("Modifier le titre")).group(tr!("Tâches")).keys("Entrée").icon(Icon::Edit).enabled(sel),
-            Command::new("delete", tr!("Supprimer la tâche")).group(tr!("Tâches")).keys("Suppr").icon(Icon::Trash).enabled(sel),
-            Command::new("sauter", tr!("Sauter cette fois (tâche répétée)")).group(tr!("Tâches")).enabled(self.sel.and_then(|i| self.data.get(i)).is_some_and(|t| t.repeat.is_some() && !t.is_done())),
-            Command::new("undo", tr!("Annuler la dernière action")).group(tr!("Tâches")).keys("Ctrl+Z").icon(Icon::Undo).enabled(self.hist.peut(false) || self.hist_gen != self.generation),
+            Command::new("rattraper", tr!("Tout le retard à aujourd'hui")).group(tr!("Tâches")).icon(Icon::ArrowRight).enabled(self.data.tasks.iter().any(|t| self.en_retard(t))),
+            Command::new("edit", tr!("Modifier")).group(tr!("Tâches")).keys("Entrée").icon(Icon::Edit).enabled(sel),
+            Command::new("delete", tr!("Supprimer")).group(tr!("Tâches")).keys("Suppr").icon(Icon::Trash).enabled(sel),
+            Command::new("sauter", tr!("Sauter cette fois")).group(tr!("Tâches")).enabled(self.sel.and_then(|i| self.data.get(i)).is_some_and(|t| t.repeat.is_some() && !t.is_done())),
+            Command::new("undo", tr!("Annuler l'action")).group(tr!("Tâches")).keys("Ctrl+Z").icon(Icon::Undo).enabled(self.hist.peut(false) || self.hist_gen != self.generation),
             Command::new("redo", tr!("Refaire")).group(tr!("Tâches")).keys("Ctrl+Maj+Z").enabled(self.hist.peut(true)),
-            Command::new("up", tr!("Monter la tâche")).group(tr!("Tâches")).keys("Alt+↑").icon(Icon::ArrowUp).enabled(sel && matches!(self.view, View::List(_))),
-            Command::new("down", tr!("Descendre la tâche")).group(tr!("Tâches")).keys("Alt+↓").icon(Icon::ArrowDown).enabled(sel && matches!(self.view, View::List(_))),
-            Command::new("nav", tr!("Tâche précédente / suivante")).group(tr!("Tâches")).keys("↑ ↓"),
+            Command::new("up", tr!("Monter")).group(tr!("Tâches")).keys("Alt+↑").icon(Icon::ArrowUp).enabled(sel && matches!(self.view, View::List(_))),
+            Command::new("down", tr!("Descendre")).group(tr!("Tâches")).keys("Alt+↓").icon(Icon::ArrowDown).enabled(sel && matches!(self.view, View::List(_))),
+            Command::new("nav", tr!("Naviguer")).group(tr!("Tâches")).keys("↑ ↓"),
             Command::new("pomodoro", if self.pomo.is_some() { tr!("Arrêter le pomodoro") } else { tr!("Démarrer un pomodoro") }).group(tr!("Pomodoro")).keys("Ctrl+P").icon(Icon::Clock),
             Command::new("v:pomo", tr!("Onglet Pomodoro")).group(tr!("Pomodoro")).keys("Ctrl+0").icon(Icon::Clock),
             Command::new("pomo-play", tr!("Pomodoro : démarrer / pause")).group(tr!("Pomodoro")).keys("Espace (onglet)"),
             Command::new("pomo-skip", tr!("Pomodoro : passer la phase")).group(tr!("Pomodoro")).enabled(self.pomo.is_some()),
             Command::new("pomo-reset", tr!("Pomodoro : réinitialiser")).group(tr!("Pomodoro")).enabled(self.pomo.is_some()),
-            Command::new("dodo", tr!("Dodo : fin de journée (Pénombre en Nuit)")).group(tr!("Journée")).icon(Icon::Moon).enabled(self.penombre.is_some()),
+            Command::new("dodo", tr!("Dodo")).group(tr!("Journée")).icon(Icon::Moon).enabled(self.penombre.is_some()),
             Command::new("v:myday", tr!("Ma journée")).group(tr!("Affichage")).keys("Ctrl+1").icon(Icon::Sun),
             Command::new("v:important", tr!("Important")).group(tr!("Affichage")).keys("Ctrl+2").icon(Icon::Star),
             Command::new("v:planned", tr!("Planifié")).group(tr!("Affichage")).keys("Ctrl+3").icon(Icon::Grid),
             Command::new("v:tasks", tr!("Tâches")).group(tr!("Affichage")).keys("Ctrl+4").icon(Icon::Home),
             Command::new("lists", tr!("Listes perso")).group(tr!("Affichage")).keys("Ctrl+5…9"),
             Command::new("search", tr!("Rechercher")).group(tr!("Affichage")).keys("Ctrl+F").icon(Icon::Search),
-            Command::new("suggest", tr!("Suggestions pour Ma journée")).group(tr!("Affichage")).keys("Ctrl+J").icon(Icon::Bolt),
+            Command::new("suggest", tr!("Suggestions")).group(tr!("Affichage")).keys("Ctrl+J").icon(Icon::Bolt),
             Command::new("suggest-add", tr!("Ajouter la suggestion n°")).group(tr!("Affichage")).keys("1…9"),
-            Command::new("done", if self.show_done { tr!("Masquer les tâches terminées") } else { tr!("Afficher les tâches terminées") }).group(tr!("Affichage")).keys("Ctrl+H").icon(Icon::Eye),
+            Command::new("done", if self.show_done { tr!("Masquer les terminées") } else { tr!("Afficher les terminées") }).group(tr!("Affichage")).keys("Ctrl+H").icon(Icon::Eye),
             Command::new("newlist", tr!("Nouvelle liste")).group(tr!("Listes")).keys("Ctrl+Maj+N").icon(Icon::Plus),
             Command::new("rename", tr!("Renommer la liste")).group(tr!("Listes")).keys("F2").icon(Icon::Edit).enabled(matches!(self.view, View::List(id) if id != DEFAULT_LIST)),
             Command::new("dellist", tr!("Supprimer la liste")).group(tr!("Listes")).icon(Icon::Trash).enabled(matches!(self.view, View::List(id) if id != DEFAULT_LIST)),
@@ -1299,12 +1420,12 @@ impl App {
             Command::new("theme", tr!("Thème clair / sombre")).group(tr!("Réglages")).icon(if self.pal.dark { Icon::Sun } else { Icon::Moon }),
             Command::new("widget", if self.data.settings.widget { tr!("Widget : masquer") } else { tr!("Widget : afficher") }).group(tr!("Pomodoro")).keys(&self.data.settings.widget_touche).icon(Icon::Clock),
             Command::new("widget-main", tr!("Widget : déplacer, cliquer")).group(tr!("Pomodoro")).keys(&self.data.settings.widget_touche_main).enabled(self.data.settings.widget && self.pomo.is_some()),
-            Command::new("widget-coin", tr!("Widget : remettre dans le coin")).group(tr!("Pomodoro")),
+            Command::new("widget-coin", tr!("Widget : remettre au coin")).group(tr!("Pomodoro")),
             Command::new("widget-reglages", tr!("Widget…")).group(tr!("Réglages")).icon(Icon::Settings),
             Command::new("mute", if self.data.settings.sons { tr!("Couper les sons") } else { tr!("Activer les sons") }).group(tr!("Réglages")).icon(Icon::Mute),
-            Command::new("palette", tr!("Palette de commandes")).group(tr!("Réglages")).keys("Ctrl+K").icon(Icon::Command),
-            Command::new("help", tr!("Aide (raccourcis)")).group(tr!("Réglages")).keys("F1").icon(Icon::Help),
-            Command::new("hide", tr!("Fermer la fenêtre (reste dans la zone de notification)")).group(tr!("Réglages")).keys("Échap Échap"),
+            Command::new("palette", tr!("Commandes")).group(tr!("Réglages")).keys("Ctrl+K").icon(Icon::Command),
+            Command::new("help", tr!("Aide")).group(tr!("Réglages")).keys("F1").icon(Icon::Help),
+            Command::new("hide", tr!("Fermer la fenêtre")).group(tr!("Réglages")).keys("Échap Échap"),
             Command::new("quit", tr!("Quitter Tasks")).group(tr!("Réglages")).keys("Ctrl+Q").icon(Icon::Power),
         ];
         for l in &self.data.lists {
@@ -1329,8 +1450,12 @@ impl App {
             "myday" => sel.into_iter().for_each(|i| self.apply(Act::MyDay(i))),
             "star" => sel.into_iter().for_each(|i| self.apply(Act::Star(i))),
             "delete" => sel.into_iter().for_each(|i| self.apply(Act::Delete(i))),
-            "due" => self.focus_due = true,
-            "edit" => self.focus_title = true,
+            "due" => (self.focus_due, self.detail_ouvert) = (true, true),
+            "edit" => (self.focus_title, self.detail_ouvert) = (true, true),
+            "rattraper" => {
+                let retard = self.data.tasks.iter().filter(|t| self.en_retard(t)).map(|t| t.id).collect();
+                self.apply(Act::Rattraper(retard));
+            }
             "undo" => self.undo(false),
             "redo" => self.undo(true),
             "sauter" => sel.into_iter().for_each(|i| self.apply(Act::Sauter(i))),
@@ -1341,7 +1466,7 @@ impl App {
                 if d.is_dir() {
                     montrer_dossier(&d, false);
                 } else {
-                    self.toasts.info(tr!("Pas encore de sauvegarde : la première se fait demain"));
+                    self.toasts.info(tr!("Aucune sauvegarde"));
                 }
             }
             "up" | "down" => self.nudge(id == "up"),
@@ -1578,7 +1703,9 @@ impl App {
         }
         match r {
             Some("esc") => {
-                if self.sel.is_some() {
+                if self.rail_ouvert {
+                    self.rail_ouvert = false;
+                } else if self.sel.is_some() {
                     self.sel = None;
                 } else if self.suggest_open {
                     self.suggest_open = false;
@@ -1606,6 +1733,17 @@ fn polices() -> egui::FontDefinitions {
         d.families.insert(theme::display(), repli);
     }
     d
+}
+
+/// Secondes depuis la dernière action à la souris ou au clavier (0 pendant un essai).
+fn inactif() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    if socle::paths::en_essai() {
+        return 0;
+    }
+    let mut i = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut i) } == 0 { 0 } else { u64::from(unsafe { GetTickCount() }.wrapping_sub(i.dwTime) / 1000) }
 }
 
 /// Curseur fixe : sans clignotement, aucun réveil au repos (CPU ~0 %).
@@ -1936,6 +2074,207 @@ mod tests {
             hauteurs.push(image(&mut a, vec![], true));
         }
         assert!(hauteurs[1] > hauteurs[0] && hauteurs[6] == hauteurs[5], "{hauteurs:?}");
+    }
+
+    /// Captures sans aucune fenêtre (même invisible) : `TACHES_CAPTURES=<dossier>`, données de
+    /// `TACHES_DONNEES=<taches.json>`. `cargo test -- --ignored captures_en_memoire`
+    #[test]
+    #[ignore]
+    fn captures_en_memoire() {
+        let (Ok(dossier), Ok(donnees)) = (std::env::var("TACHES_CAPTURES"), std::env::var("TACHES_DONNEES")) else { return };
+        use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+        type Prepare = fn(&mut App);
+        let choisir = |a: &mut App| {
+            a.sel = a.data.tasks.iter().find(|t| t.sequential).map(|t| t.id);
+            a.detail_ouvert = true;
+        };
+        let cas: [(&str, usize, View, Prepare); 12] = [
+            ("350", 350, View::Planned, |_| {}),
+            ("600", 600, View::Planned, |_| {}),
+            ("1000", 1000, View::Planned, |_| {}),
+            ("350-ma-journee", 350, View::MyDay, |_| {}),
+            ("350-detail", 350, View::Planned, choisir),
+            ("1000-detail", 1000, View::Planned, choisir),
+            ("350-listes", 350, View::Planned, |a| a.rail_ouvert = true),
+            ("350-corbeille", 350, View::Corbeille, |_| {}),
+            ("350-pomodoro", 350, View::Pomodoro, |a| a.pomo_start(a.data.tasks.iter().find(|t| t.sequential).map(|t| t.id))),
+            ("350-reglages", 350, View::Planned, |a| a.settings_open = true),
+            ("350-apparence", 350, View::Planned, |a| (a.settings_open, a.settings_tab) = (true, 1)),
+            ("reglages", 1000, View::Planned, |a| a.settings_open = true),
+        ];
+        for (nom, l, vue, prepare) in cas {
+            let mut a = app(&format!("capture-{nom}"));
+            a.data = serde_json::from_slice(&std::fs::read(&donnees).unwrap()).unwrap();
+            let ctx = egui::Context::default();
+            ctx.set_fonts(polices());
+            a.view = vue;
+            prepare(&mut a);
+            let (w, h) = (l, 800);
+            let mut rendu = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+            let mut px = vec![0u32; w * h];
+            for i in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32))), time: Some(i as f64), focused: true, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| a.frame(ui));
+                let prims = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+                a.hab.composer(&ctx, &mut px, w, h);
+                rendu.render(&mut BufferMutRef::new(bytemuck::cast_slice_mut(&mut px), w, h), &prims, &out.textures_delta, out.pixels_per_point);
+                vide(out);
+            }
+            let rgb: Vec<u8> = px.iter().flat_map(|p| p.to_be_bytes()[1..].to_vec()).collect();
+            image::save_buffer(format!("{dossier}/taches-{nom}.png"), &rgb, w as u32, h as u32, image::ColorType::Rgb8).unwrap();
+        }
+    }
+
+    /// Textes visibles d'une image : (texte, rectangle coupé par sa zone, rectangle entier).
+    fn textes(out: &egui::FullOutput) -> Vec<(String, Rect, Rect)> {
+        fn un(s: &egui::Shape, clip: Rect, v: &mut Vec<(String, Rect, Rect)>) {
+            match s {
+                egui::Shape::Vec(l) => l.iter().for_each(|s| un(s, clip, v)),
+                egui::Shape::Text(t) if !t.galley.job.text.trim().is_empty() => {
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    let c = r.intersect(clip);
+                    if c.width() > 1.0 && c.height() > 1.0 {
+                        v.push((t.galley.job.text.clone(), c, r));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut v = vec![];
+        out.shapes.iter().for_each(|s| un(&s.shape, s.clip_rect, &mut v));
+        v
+    }
+
+    /// Aucun texte n'en recouvre un autre ni ne sort de la fenêtre, de 340 à 1300 points.
+    #[test]
+    fn rien_ne_se_chevauche() {
+        let mut a = app("etroit");
+        for (i, s) in ["Renvoyer le formulaire de la CAF hier 18h #administratif !", "Préparer la présentation client pour la réunion du comité demain 14h #travail", "Pompes x8 #sport", "arroser tous les 3 jours après avoir coché #maison", "lire https://exemple.fr/une/adresse/bien/longue/a/souhait 12 mars 2028 9h", "Cadeau 3 mars à partir du 1 mars", "Vieux 1/11/2026", "Sans date"].iter().enumerate() {
+            let id = a.add_parsed(s, View::MyDay).unwrap();
+            let t = a.data.get_mut(id).unwrap();
+            t.steps = vec![Step { title: "une étape".into(), done: false }; i % 3];
+            t.note = "voir https://exemple.fr".into();
+            if i == 0 {
+                t.due = Some(a.today - CDur::days(2));
+            }
+        }
+        for l in ["Vacances", "Corvées"] {
+            let l = a.data.add_list(l);
+            a.data.remove_list(l, now());
+        }
+        let fini = a.data.tasks[7].id;
+        a.data.toggle(fini, now()); // « Annuler 5 »
+        let choisie = a.data.tasks[1].id;
+        a.pomo_start(Some(choisie));
+        (a.show_hidden, a.focus_new) = (true, false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        let vues = [View::MyDay, View::Planned, View::Important, View::List(DEFAULT_LIST), View::Search, View::Pomodoro, View::Corbeille];
+        let mut t = 0.0;
+        let mut fautes = std::collections::BTreeSet::new();
+        for l in (340..=1300).step_by(60).chain([350, 559, 561, 600, 649, 651, 861, 863, 1000]) {
+            for v in vues {
+                for mode in ["liste", "detail", "rail", "suggestions"] {
+                    (a.view, a.sel, a.detail_ouvert, a.rail_ouvert, a.query) = (v, (mode == "detail").then_some(choisie), mode == "detail", mode == "rail", "e".into());
+                    a.suggest_open = mode == "suggestions";
+                    let mut dernier = vec![];
+                    for _ in 0..2 {
+                        t += 0.1;
+                        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(l as f32, 800.0))), time: Some(t), ..Default::default() };
+                        let out = ctx.run_ui(input, |ui| a.frame(ui));
+                        dernier = textes(&out);
+                        vide(out);
+                    }
+                    for (i, (s, r, entier)) in dernier.iter().enumerate() {
+                        if entier.right() > l as f32 + 1.0 || entier.left() < -1.0 {
+                            fautes.insert(format!("{l} {v:?} {mode} : « {s} » sort de la fenêtre"));
+                        }
+                        for (s2, r2, _) in &dernier[i + 1..] {
+                            let c = r.intersect(*r2);
+                            if c.width() > 2.0 && c.height() > 4.0 {
+                                fautes.insert(format!("{l} {v:?} {mode} : « {s} » et « {s2} »"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fautes.is_empty(), "{} fautes : {:#?}", fautes.len(), fautes.iter().take(40).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn absence_garder_ou_jeter() {
+        let mut a = app("absence");
+        let min = |m: u64| Duration::from_secs(m * 60);
+        let pres = |a: &App, m: u64| a.pomo.as_ref().unwrap().left().abs_diff(min(m)) < Duration::from_secs(3);
+        // parti depuis 12 min (constaté après coup) : le minuteur revient à son état du départ
+        a.pomo_start(None);
+        a.pomo.as_mut().unwrap().end -= min(12);
+        a.absent(now() - CDur::minutes(12), false);
+        assert!(!a.pomo.as_ref().unwrap().running() && pres(&a, 25) && a.absence_min().is_none());
+        a.tick(); // de nouveau actif
+        assert_eq!(a.absence_min(), Some(12));
+        a.trancher(false);
+        assert!(a.pomo.as_ref().unwrap().running() && pres(&a, 25), "jeté");
+        a.absent(now() - CDur::minutes(12), true);
+        a.tick();
+        assert!(a.absence_min().is_none(), "verrouillé : une souris qui bouge ne compte pas");
+        a.pomo.as_mut().unwrap().paused = Some(min(25));
+        a.absence.as_mut().unwrap().reste = min(25);
+        a.de_retour();
+        a.trancher(true);
+        assert!(a.pomo.as_ref().unwrap().running() && pres(&a, 13), "gardé");
+        // gardé au-delà de la fin : la phase se termine et compte en entier
+        a.absence = None;
+        a.data.free_spent = 0;
+        a.pomo.as_mut().unwrap().end = Instant::now() + min(5);
+        a.absent(now() - CDur::minutes(0), true);
+        a.absence.as_mut().unwrap().depuis = now() - CDur::minutes(30);
+        a.de_retour();
+        a.trancher(true);
+        a.tick();
+        assert_eq!((a.pomo.as_ref().unwrap().phase, a.data.free_spent), (Phase::Pause, 25 * 60));
+        // en pause : rien à demander ; moins d'une minute : reprise directe
+        a.absent(now() - CDur::minutes(5), true);
+        assert!(a.absence.is_none());
+        a.pomo_next(true);
+        a.absent(now(), true);
+        a.de_retour();
+        assert!(a.absence.is_none() && a.pomo.as_ref().unwrap().running());
+    }
+
+    #[test]
+    fn widget_sans_pomodoro_et_retard() {
+        let mut a = app("widget");
+        let id = a.add_parsed("écrire", View::MyDay).unwrap();
+        let autre = a.add_parsed("lire", View::List(DEFAULT_LIST)).unwrap();
+        let v = a.vue_pomo(true, true);
+        assert!(!v.pomo && v.titre == "écrire" && v.boutons[2] == "Terminer");
+        a.pomo_task = Some(autre); // choisie pour le minuteur : il apparaît
+        assert!(a.vue_pomo(true, true).pomo);
+        a.sel = Some(autre);
+        a.pomodoro_toggle();
+        assert!(a.vue_pomo(true, true).pomo);
+        a.pomodoro_toggle();
+        assert!(!a.vue_pomo(true, true).pomo, "arrêté : retour à la tâche suivante");
+        a.on_widget(widget::Event::Bouton(2));
+        assert!(a.data.get(id).unwrap().is_done() && a.pomo_task.is_none() && a.pomo.is_none());
+        // retard : d'un geste à aujourd'hui, annulable d'un seul Ctrl+Z
+        a.noter();
+        let vieux = a.today - CDur::days(3);
+        for i in [id, autre] {
+            let t = a.data.get_mut(i).unwrap();
+            (t.due, t.remind, t.done_at) = (Some(vieux), Some(vieux.and_hms_opt(23, 59, 59).unwrap()), None);
+        }
+        a.touch();
+        a.noter();
+        a.run(&egui::Context::default(), "rattraper");
+        for i in [id, autre] {
+            let t = a.data.get(i).unwrap();
+            assert_eq!((t.due, t.remind.map(|r| r.date()), t.reminded), (Some(a.today), Some(a.today), false));
+        }
+        a.undo(false);
+        assert!([id, autre].iter().all(|i| a.data.get(*i).unwrap().due == Some(vieux)));
     }
 
     /// Une image complète de l'interface, sans fenêtre : pas de panique, rendu rapide.

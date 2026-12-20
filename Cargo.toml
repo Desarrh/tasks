@@ -1,6 +1,6 @@
 [package]
 name = "taches"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 description = "Gestionnaire de tâches local pour Windows, inspiré de Microsoft To Do, en Rust"
 license = "GPL-3.0-or-later"
@@ -24,7 +24,7 @@ socle = { git = "https://github.com/Desarrh/socle", tag = "v0.7.5", default-feat
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell", "Win32_Media_Audio", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Accessibility",
-  "Win32_UI_HiDpi", "Win32_System_Console", "Win32_System_Power", "Win32_System_Com",
+  "Win32_UI_HiDpi", "Win32_System_Console", "Win32_System_Power", "Win32_System_Com", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation",
 ] }
 
 [features]

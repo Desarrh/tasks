@@ -29,6 +29,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Largeur du widget, en points.
 pub const LARGEUR: f32 = 440.0;
+/// Sans minuteur.
+const COMPACT: (f32, f32) = (380.0, 76.0);
 const MARGE: f32 = 20.0;
 const RAYON: f32 = 14.0;
 
@@ -50,6 +52,10 @@ pub enum Event {
 pub struct Vue {
     /// l'appli veut le voir (réglage actif et pomodoro en cours)
     pub montrer: bool,
+    /// minuteur et ses boutons ; sans lui, la tâche suivante et « Terminer » seulement
+    pub pomo: bool,
+    /// largeur du bloc avec minuteur, en points
+    pub large: f32,
     pub pal: Palette,
     /// opacité du fond, 0..=1
     pub fond: f32,
@@ -73,7 +79,7 @@ pub struct Vue {
 
 impl Default for Vue {
     fn default() -> Self {
-        Vue { montrer: false, pal: theme::palette(true), fond: 0.7, etiquette: String::new(), droite: String::new(), titre: String::new(), etape: None, temps: String::new(), phase: String::new(), progres: 0.0, boutons: Default::default(), echelle: 1.0, rayon: RAYON, police: None }
+        Vue { montrer: false, pomo: true, large: LARGEUR, pal: theme::palette(true), fond: 0.7, etiquette: String::new(), droite: String::new(), titre: String::new(), etape: None, temps: String::new(), phase: String::new(), progres: 0.0, boutons: Default::default(), echelle: 1.0, rayon: RAYON, police: None }
     }
 }
 
@@ -252,24 +258,25 @@ pub fn plein_ecran(moi: HWND) -> bool {
 
 /// Hauteur du widget en points selon son contenu.
 pub fn hauteur(v: &Vue) -> f32 {
-    (if v.etape.is_some() { 186.0 } else { 156.0 }) * v.echelle
+    if !v.pomo {
+        return COMPACT.1 * v.echelle;
+    }
+    ((if v.etape.is_some() { 186.0 } else { 156.0 }) + if a_l_etroit(v) { 30.0 } else { 0.0 }) * v.echelle
 }
 
 /// Largeur du widget en points (suit la taille du texte).
 pub fn largeur(v: &Vue) -> f32 {
-    LARGEUR * v.echelle
+    if v.pomo { v.large } else { COMPACT.0 * v.echelle }
 }
 
-/// Texte détouré : un halo de la couleur opposée, d'autant plus net que le fond est transparent.
-fn texte(p: &egui::Painter, pos: Pos2, al: Align2, s: &str, font: FontId, c: Color32, halo: Color32) -> Rect {
-    let g = p.layout_no_wrap(s.to_string(), font.clone(), c);
+/// Pas la place des boutons à côté du temps : ils passent dessous.
+fn a_l_etroit(v: &Vue) -> bool {
+    v.large < 420.0 * v.echelle
+}
+
+fn texte(p: &egui::Painter, pos: Pos2, al: Align2, s: &str, font: FontId, c: Color32) -> Rect {
+    let g = p.layout_no_wrap(s.to_string(), font, c);
     let r = al.anchor_size(pos, g.size());
-    if halo.a() > 0 {
-        let gh = p.layout_no_wrap(s.to_string(), font, halo);
-        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
-            p.galley(r.min + vec2(dx, dy), gh.clone(), halo);
-        }
-    }
     p.galley(r.min, g, c);
     r
 }
@@ -308,51 +315,59 @@ pub fn peindre(p: &egui::Painter, o: Pos2, v: &Vue, survol: Option<usize>, main:
         let reflet = if pal.dark { Color32::WHITE.gamma_multiply(0.14 * fond) } else { pal.border.gamma_multiply(fond) };
         p.rect_stroke(cadre, rayon, Stroke::new(1.0, reflet), StrokeKind::Inside);
     }
-    // halo : nul sur un fond opaque, net à 0 %
-    let force = ((0.85 - fond) / 0.85).clamp(0.0, 1.0);
-    let halo_c = if pal.dark { Color32::BLACK } else { Color32::WHITE };
-    let halo = halo_c.gamma_multiply(0.42 * force);
     let f = |s: f32| FontId::proportional(s);
     let fb = |s: f32| FontId::new(s, theme::bold());
     let fd = |s: f32| FontId::new(s, theme::display());
     let x0 = o.x + MARGE * k;
     let x1 = o.x + largeur(v) - MARGE * k;
 
+    if !v.pomo {
+        // deux lignes : la tâche, puis son étape ou sa liste ; « Terminer » à droite
+        let cy = o.y + h / 2.0;
+        let g = p.layout_no_wrap(v.boutons[2].clone(), fb(14.0), pal.accent);
+        let r = Rect::from_min_size(pos2(x1 - g.size().x, cy - g.size().y / 2.0), g.size());
+        p.galley(r.min, g, pal.accent);
+        if survol == Some(2) {
+            p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, pal.accent));
+        }
+        let place = r.left() - x0 - 18.0 * k;
+        texte(p, pos2(x0, cy - 10.0 * k), Align2::LEFT_CENTER, &couper(p, &v.titre, &fb(17.0), place), fb(17.0), pal.text);
+        let sous = v.etape.as_ref().map_or(v.droite.clone(), |(n, s)| format!("{n}  {s}"));
+        texte(p, pos2(x0, cy + 13.0 * k), Align2::LEFT_CENTER, &couper(p, &sous, &f(13.0), place), f(13.0), pal.muted);
+        return [None, None, (!v.boutons[2].is_empty()).then(|| r.expand2(vec2(14.0, 14.0)))];
+    }
     let mut y = o.y + (MARGE + 6.0) * k;
-    let r = texte(p, pos2(x0, y), Align2::LEFT_CENTER, &v.etiquette, fb(11.0), pal.accent, halo);
+    let r = texte(p, pos2(x0, y), Align2::LEFT_CENTER, &v.etiquette, fb(11.0), pal.accent);
     if !v.droite.is_empty() {
         let d = couper(p, &v.droite, &f(12.0), x1 - r.right() - 16.0 * k);
-        texte(p, pos2(x1, y), Align2::RIGHT_CENTER, &d, f(12.0), pal.muted, halo);
+        texte(p, pos2(x1, y), Align2::RIGHT_CENTER, &d, f(12.0), pal.muted);
     }
     y += 28.0 * k;
     let t = couper(p, &v.titre, &fb(21.0), x1 - x0);
-    texte(p, pos2(x0, y), Align2::LEFT_CENTER, &t, fb(21.0), pal.text, halo);
+    texte(p, pos2(x0, y), Align2::LEFT_CENTER, &t, fb(21.0), pal.text);
     if let Some((e, s)) = &v.etape {
         y += 30.0 * k;
-        let r = texte(p, pos2(x0, y), Align2::LEFT_CENTER, e, f(14.0), pal.muted, halo);
+        let r = texte(p, pos2(x0, y), Align2::LEFT_CENTER, e, f(14.0), pal.muted);
         let s = couper(p, s, &f(14.0), x1 - r.right() - 10.0 * k);
-        texte(p, pos2(r.right() + 10.0 * k, y), Align2::LEFT_CENTER, &s, f(14.0), pal.text, halo);
+        texte(p, pos2(r.right() + 10.0 * k, y), Align2::LEFT_CENTER, &s, f(14.0), pal.text);
     }
     y += 50.0 * k;
-    let r = texte(p, pos2(x0 - 2.0 * k, y), Align2::LEFT_CENTER, &v.temps, fd(52.0), pal.text, halo);
+    let r = texte(p, pos2(x0 - 2.0 * k, y), Align2::LEFT_CENTER, &v.temps, fd(52.0), pal.text);
     let bx = r.right() + 22.0 * k;
     let ph = couper(p, &v.phase, &f(13.0), x1 - bx);
-    texte(p, pos2(bx, y - 12.0 * k), Align2::LEFT_CENTER, &ph, f(13.0), pal.muted, halo);
+    texte(p, pos2(bx, y - 12.0 * k), Align2::LEFT_CENTER, &ph, f(13.0), pal.muted);
     let jauge = Rect::from_min_size(pos2(bx, y + 2.0 * k), vec2(x1 - bx, 3.0));
-    if force > 0.0 {
-        p.rect_filled(jauge.expand(1.0), CornerRadius::same(2), halo);
-    }
     p.rect_filled(jauge, CornerRadius::same(1), pal.soft);
     p.rect_filled(Rect::from_min_max(jauge.min, pos2(jauge.left() + jauge.width() * v.progres.clamp(0.0, 1.0), jauge.bottom())), CornerRadius::same(1), pal.accent);
     let mut boutons = [None; 3];
-    let mut x = bx;
+    let mut x = if a_l_etroit(v) { x0 } else { bx };
     for (i, b) in v.boutons.iter().enumerate() {
         if b.is_empty() {
             continue;
         }
         let font = if i == 0 { fb(13.0) } else { f(13.0) };
         let c = if i == 0 { pal.accent } else { pal.text };
-        let r = texte(p, pos2(x, y + 22.0 * k), Align2::LEFT_CENTER, b, font, c, halo);
+        let r = texte(p, pos2(x, y + if a_l_etroit(v) { 56.0 } else { 22.0 } * k), Align2::LEFT_CENTER, b, font, c);
         if survol == Some(i) {
             p.line_segment([pos2(r.left(), r.bottom()), pos2(r.right(), r.bottom())], Stroke::new(1.0, c));
         }
@@ -455,6 +470,26 @@ fn coin(w: i32, h: i32, ppp: f32) -> (i32, i32) {
     }
 }
 
+/// Zone de travail de l'écran qui contient ce point.
+fn zone_de(x: i32, y: i32) -> RECT {
+    unsafe {
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromPoint(POINT { x: x + 40, y: y + 20 }, MONITOR_DEFAULTTONEAREST), &mut mi);
+        mi.rcWork
+    }
+}
+
+/// Nouveau coin haut gauche quand le widget passe de `avant` à `apres` (tailles) : collé au côté de
+/// l'écran dont il est le plus près, et jamais hors de la zone de travail.
+fn suivre_bord((x, y): (i32, i32), avant: (i32, i32), apres: (i32, i32), z: RECT) -> POINT {
+    let axe = |p: i32, a: i32, b: i32, min: i32, max: i32| {
+        let p = if p + a / 2 > (min + max) / 2 { p + a - b } else { p };
+        p.min(max - b).max(min)
+    };
+    POINT { x: axe(x, avant.0, apres.0, z.left, z.right), y: axe(y, avant.1, apres.1, z.top, z.bottom) }
+}
+
 /// Position gardée, si elle tombe encore sur un écran.
 fn pos_valide(p: Option<(i32, i32)>) -> Option<(i32, i32)> {
     let (x, y) = p?;
@@ -496,10 +531,19 @@ impl Etat {
             let mut r: RECT = std::mem::zeroed();
             GetWindowRect(self.hwnd, &mut r);
             let mut pos = POINT { x: r.left, y: r.top };
+            if self.taille != (0, 0) && self.taille != (w, h) && !self.hors_ecran {
+                // il change de taille (minuteur lancé ou arrêté) : ses bords les plus proches de
+                // ceux de l'écran restent en place
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+                pos = suivre_bord((pos.x, pos.y), self.taille, (w, h), mi.rcWork);
+            }
             if self.taille == (0, 0) {
                 // premier affichage : position gardée, sinon le coin de l'écran
                 let (x, y) = if self.hors_ecran { (-32000, -32000) } else { pos_valide(self.config.pos).unwrap_or_else(|| coin(w, h, self.ppp)) };
-                pos = POINT { x, y };
+                // la position gardée vient peut-être de l'autre taille : toujours dans l'écran
+                pos = if self.hors_ecran { POINT { x, y } } else { suivre_bord((x, y), (w, h), (w, h), zone_de(x, y)) };
             }
             self.taille = (w, h);
             let ecran = GetDC(std::ptr::null_mut());
@@ -768,6 +812,17 @@ mod tests {
     }
 
     #[test]
+    fn change_de_taille_dans_son_coin() {
+        let z = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let f = |p, a, b| { let q = suivre_bord(p, a, b, z); (q.x, q.y) };
+        let (petit, grand) = ((380, 76), (440, 186));
+        assert_eq!(f((1516, 940), petit, grand), (1456, 830), "bas droit : les mêmes marges");
+        assert_eq!(f((1456, 830), grand, petit), (1516, 940), "et retour");
+        assert_eq!(f((24, 24), petit, grand), (24, 24), "haut gauche");
+        assert_eq!(f((1556, 940), grand, grand), (1480, 854), "position gardée de l'autre taille : ramenée dans l'écran");
+    }
+
+    #[test]
     fn rendu_transparent_et_lisible() {
         let polices = theme::font_definitions(theme::FontOptions { bold: true, emoji: false, symbols: false });
         let mut r = Rendu::new(polices);
@@ -776,7 +831,7 @@ mod tests {
         let (w, h, px, b) = r.rendre(&v, 1.0, None, false);
         assert_eq!((w, h), (LARGEUR as usize, hauteur(&v) as usize));
         assert!(px[w * 2 + w / 2][3] == 0, "fond à 0 % : transparent");
-        assert!(px.iter().filter(|p| p[3] > 200).count() > 500, "le texte (et son halo) reste opaque");
+        assert!(px.iter().filter(|p| p[3] > 200).count() > 500, "le texte reste opaque");
         assert!(b[0].is_some() && b[1].is_some() && b[2].is_none());
         v.fond = 1.0;
         let (_, _, px, _) = r.rendre(&v, 1.0, None, false);
