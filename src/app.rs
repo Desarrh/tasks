@@ -105,6 +105,9 @@ impl Pomo {
     }
 }
 
+/// Rappels montrés à la fois dans leur petite fenêtre ; les autres suivent.
+const RAPPELS_MONTRES: usize = 5;
+
 /// Sans souris ni clavier pendant ce temps, le travail du pomodoro se met en pause.
 const INACTIF: u64 = 5 * 60;
 
@@ -124,6 +127,20 @@ pub struct Out {
     pub quit: bool,
     /// ouvrir la fenêtre principale (depuis un rappel)
     pub montrer: bool,
+    /// le fichier de tâches est de nouveau lisible : tout relire
+    pub relire: bool,
+}
+
+/// Lignes du détail, chacune un bit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Champ {
+    Echeance = 1,
+    Debut = 2,
+    Rappel = 4,
+    Repeter = 8,
+    MaJournee = 16,
+    Compteur = 32,
 }
 
 struct DragTask(u64);
@@ -168,6 +185,10 @@ pub struct App {
     /// tenu tant qu'un pomodoro tourne : Copper ne ferme pas l'appli pendant ce temps
     occupe: Option<socle::copper::Occupe>,
     path: PathBuf,
+    /// le fichier de tâches n'a pas pu être lu : `data` est vide et rien n'est écrit
+    blocage: Option<crate::fichier::Blocage>,
+    /// commandes reçues pendant ce temps, appliquées une fois le fichier lu
+    pub en_attente: Vec<Vec<String>>,
     pub toasts: socle::ui::Toasts,
     pub out: Out,
     pub title: String,
@@ -219,6 +240,8 @@ pub struct App {
     /// panneau de détail : tâche affichée et champs en cours de saisie
     detail_for: Option<u64>,
     step_text: String,
+    /// la tâche à qui va l'étape en cours de frappe
+    step_for: Option<u64>,
     due_text: String,
     remind_text: String,
     /// champ échéance / rappel modifié à la main : sinon, en sortir ne change rien
@@ -234,10 +257,15 @@ pub struct App {
     all_steps: bool,
     focus_title: bool,
     focus_due: bool,
+    /// lignes vides du détail demandées par « + » : (tâche, bits)
+    champs: (u64, u8),
+    focus_champ: Option<Champ>,
     /// animations (tâche, début) : coche ou palier
     anim: Vec<(u64, Instant)>,
     /// ordre affiché (pour ↑↓)
     shown: Vec<u64>,
+    /// la sélection vient de bouger au clavier : la liste défile jusqu'à elle
+    vers_sel: bool,
 }
 
 impl App {
@@ -245,8 +273,8 @@ impl App {
         let polices = polices();
         ctx.set_fonts(polices.clone());
         socle::icons::set_bold_available(true);
-        backup_old(&path); // fichier d'avant les récurrences : copie intacte avant la première écriture
-        let mut data: Data = socle::settings::load_from(&path);
+        let (mut data, perdus, blocage) = crate::fichier::ouvrir(&path);
+        crate::fichier::garder(&path, &data, perdus);
         data.version = data.version.max(DATA_VERSION);
         if data.list(DEFAULT_LIST).is_none() {
             data.lists.insert(0, List { id: DEFAULT_LIST, name: "Tâches".into(), icon: "maison".into() });
@@ -277,7 +305,13 @@ impl App {
         let today = now().date();
         data.roll(today);
         let maj = socle::ui::maj::MiseAJour::new(crate::updater(), data.settings.maj.clone());
+        let mut toasts = socle::ui::Toasts::default();
+        if perdus > 0 {
+            toasts.error(tr!("{n} valeur illisible laissée de côté, copie gardée|{n} valeurs illisibles laissées de côté, copie gardée", n = perdus));
+        }
         App {
+            blocage,
+            en_attente: Vec::new(),
             hist: crate::historique::Historique::new(&data),
             hist_gen: 1,
             pal,
@@ -292,7 +326,7 @@ impl App {
             widget_config_envoyee: widget::Config::default(),
             data,
             path,
-            toasts: Default::default(),
+            toasts,
             out: Out::default(),
             title: "Tasks".into(),
             dirty: None,
@@ -334,6 +368,7 @@ impl App {
             confirm_delete_list: None,
             detail_for: None,
             step_text: String::new(),
+            step_for: None,
             due_text: String::new(),
             remind_text: String::new(),
             due_edited: false,
@@ -344,8 +379,11 @@ impl App {
             all_steps: false,
             focus_title: false,
             focus_due: false,
+            champs: (0, 0),
+            focus_champ: None,
             anim: Vec::new(),
             shown: Vec::new(),
+            vers_sel: false,
         }
     }
 
@@ -369,11 +407,11 @@ impl App {
     fn save_tick(&mut self) -> Option<Duration> {
         if self.writer.as_ref().is_some_and(|h| h.is_finished())
             && let Some(Err(e)) = self.writer.take().and_then(|h| h.join().ok()) {
-                self.toasts.error(tr!("Non enregistré : {e}", e = e));
-                // on réessaie dans 30 s (et à la fermeture)
-                let later = Instant::now() + Duration::from_secs(30);
-                self.dirty = Some((later, later));
+                self.non_enregistre(&e);
             }
+        if self.blocage.is_some() {
+            return None;
+        }
         let (first, last) = self.dirty?;
         let due = (last + Duration::from_millis(400)).min(first + Duration::from_secs(3));
         let n = Instant::now();
@@ -398,6 +436,9 @@ impl App {
     /// Mise à jour, à chaque image et aussi fenêtre cachée : recherche quotidienne, réglage
     /// enregistré, entrée du menu de la zone de notification, fermeture après une installation.
     pub fn maj_debut(&mut self, ctx: &egui::Context) {
+        if self.blocage.is_some() {
+            return; // les réglages ne sont pas connus : ni recherche, ni installation
+        }
         if self.maj.debut(ctx) {
             self.data.settings.maj = self.maj.reglages.clone();
             self.touch();
@@ -427,20 +468,62 @@ impl App {
     }
 
     /// Sortie de l'app : le travail entamé est compté, puis tout est écrit.
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self) -> Result<(), String> {
         self.pomo_stop();
-        self.save_now();
+        self.poser_etape();
+        self.save_now()
     }
 
-    /// Écriture immédiate (fenêtre fermée) ; le pomodoro continue.
-    pub fn save_now(&mut self) {
+    /// Écriture immédiate (fenêtre fermée) ; le pomodoro continue. Un échec est dit, et réessayé.
+    pub fn save_now(&mut self) -> Result<(), String> {
+        if self.blocage.is_some() {
+            return Ok(()); // rien n'a été lu, il n'y a rien à perdre
+        }
         if self.writer.take().is_some_and(|h| !matches!(h.join(), Ok(Ok(())))) {
             self.touch();
         }
-        if self.dirty.take().is_some()
-            && let Ok(json) = serde_json::to_vec_pretty(&self.data) {
-                let _ = crate::export::ecrire(&self.path, &json, self.today);
-            }
+        if self.dirty.is_none() {
+            return Ok(());
+        }
+        let r = serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string()).and_then(|json| crate::export::ecrire(&self.path, &json, self.today));
+        match &r {
+            Ok(()) => self.dirty = None,
+            Err(e) => self.non_enregistre(e),
+        }
+        r
+    }
+
+    /// Écriture refusée : dite, puis réessayée dans 30 s et à la fermeture.
+    fn non_enregistre(&mut self, e: &str) {
+        self.toasts.error(tr!("Non enregistré : {e}", e = e));
+        let later = Instant::now() + Duration::from_secs(30);
+        self.dirty = Some((later, later));
+    }
+
+    /// Le fichier de tâches n'a pas pu être lu.
+    pub fn bloque(&self) -> bool {
+        self.blocage.is_some()
+    }
+
+    /// Bloqué : un fichier occupé est relu chaque seconde. Renvoie ce qu'il faut annoncer (une
+    /// fois) : tout de suite s'il est abîmé, après 20 s s'il est occupé.
+    pub fn blocage_tick(&mut self) -> Option<&'static str> {
+        let b = self.blocage.as_mut()?;
+        if !b.abime && !matches!(crate::fichier::lire(&self.path), crate::fichier::Lecture::Occupe(_)) {
+            self.out.relire = true;
+            return None;
+        }
+        let dire = !b.dit && (b.abime || b.depuis.elapsed() > Duration::from_secs(20));
+        b.dit |= dire;
+        dire.then(|| if b.abime { tr!("Fichier de tâches illisible") } else { tr!("Fichier de tâches occupé") })
+    }
+
+    /// Choix de l'utilisateur devant un fichier abîmé : une sauvegarde, ou une liste vide.
+    fn debloquer(&mut self, par: Option<&std::path::Path>) {
+        match crate::fichier::remplacer(&self.path, par) {
+            Ok(()) => self.out.relire = true,
+            Err(e) => self.toasts.error(tr!("Non enregistré : {e}", e = e)),
+        }
     }
 
     fn ding(&self, s: Sound) {
@@ -451,6 +534,9 @@ impl App {
 
     /// Logique de fond, fenêtre visible ou non. Renvoie (à redessiner, prochain réveil).
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
+        if self.blocage.is_some() {
+            return (false, Some(Duration::from_secs(1)));
+        }
         let now = now();
         self.noter();
         self.occupe_copper();
@@ -546,6 +632,22 @@ impl App {
         self.data.rappels.retain(|x| *x != id);
         self.detail_for = None;
         self.touch();
+    }
+
+    /// Croix du panneau des rappels : ceux qu'on voyait ; les suivants prennent leur place.
+    pub fn fermer_rappels(&mut self) {
+        self.absence = None; // le minuteur reste en pause
+        self.data.rappels.drain(..RAPPELS_MONTRES.min(self.data.rappels.len()));
+        self.touch();
+    }
+
+    /// Une étape tapée sans Entrée est gardée quand on passe à autre chose.
+    fn poser_etape(&mut self) {
+        let s = std::mem::take(&mut self.step_text);
+        if let Some(id) = self.step_for.take().filter(|id| !s.trim().is_empty() && self.data.get(*id).is_some()) {
+            self.data.ajouter_etape(id, &s, now());
+            self.touch();
+        }
     }
 
     /// Couleurs des petites fenêtres : celles du thème, toujours opaques, avec l'accent affiché.
@@ -793,6 +895,9 @@ impl App {
             return;
         }
         let Some(p) = self.pomo.as_mut().filter(|p| p.running() && p.phase == Phase::Travail) else { return };
+        // parti pendant la pause d'avant : seul le travail commencé depuis peut être compté
+        let debut = now() - CDur::from_std(p.len.saturating_sub(p.left())).unwrap_or_default();
+        let depuis = depuis.max(debut);
         let reste = (p.left() + (now() - depuis).to_std().unwrap_or_default()).min(p.len);
         p.paused = Some(reste);
         self.absence = Some(Absence { depuis, reste, verrou, duree: None });
@@ -1027,25 +1132,38 @@ impl App {
     /// Première ouverture du jour : suggestions de Ma journée.
     pub fn on_show(&mut self) {
         let n = now();
-        if self.data.settings.suggestions_matin && self.data.suggested_on != Some(n.date()) {
+        if self.blocage.is_none() && self.data.settings.suggestions_matin && self.data.suggested_on != Some(n.date()) {
             self.data.suggested_on = Some(n.date());
             self.touch();
             if !self.data.suggestions(n).is_empty() {
                 self.view = View::MyDay;
                 self.suggest_open = true;
+                self.focus_new = false; // les touches 1 à 9 ajoutent les suggestions
             }
         }
     }
 
     /// `--ajouter "beurre demain #courses"` et les autres commandes (transmis par une 2e instance).
     pub fn on_args(&mut self, args: &[String]) {
+        if let Some(b) = self.blocage.as_ref().filter(|_| crate::cli::modifie(args)) {
+            if args.iter().any(|a| a == "--reponse") {
+                crate::cli::repondre(args, &Err(b.raison.clone()));
+            } else {
+                self.en_attente.push(args.to_vec()); // personne n'attend la réponse : appliquée plus tard
+            }
+            return;
+        }
         // commande qui attend une réponse : appliquée, enregistrée, puis réponse
         if args.iter().any(|a| a == "--reponse") && crate::cli::modifie(args) {
-            let r = crate::cli::executer(&mut self.data, args, now());
+            let avant = self.data.clone();
+            let mut r = crate::cli::executer(&mut self.data, args, now());
             if r.is_ok() {
                 self.detail_for = None; // champs du panneau à relire
                 self.touch();
-                self.save_now();
+                if let Err(e) = self.save_now() {
+                    self.data = avant; // une commande en erreur n'a rien changé
+                    r = Err(e);
+                }
             }
             return crate::cli::repondre(args, &r);
         }
@@ -1419,7 +1537,7 @@ impl App {
             Command::new("settings", tr!("Réglages")).group(tr!("Réglages")).keys("Ctrl+,").icon(Icon::Settings),
             Command::new("theme", tr!("Thème clair / sombre")).group(tr!("Réglages")).icon(if self.pal.dark { Icon::Sun } else { Icon::Moon }),
             Command::new("widget", if self.data.settings.widget { tr!("Widget : masquer") } else { tr!("Widget : afficher") }).group(tr!("Pomodoro")).keys(&self.data.settings.widget_touche).icon(Icon::Clock),
-            Command::new("widget-main", tr!("Widget : déplacer, cliquer")).group(tr!("Pomodoro")).keys(&self.data.settings.widget_touche_main).enabled(self.data.settings.widget && self.pomo.is_some()),
+            Command::new("widget-main", tr!("Widget : déplacer, cliquer")).group(tr!("Pomodoro")).keys(&self.data.settings.widget_touche_main).enabled(self.data.settings.widget && (self.pomo.is_some() || self.tache_widget().is_some())),
             Command::new("widget-coin", tr!("Widget : remettre au coin")).group(tr!("Pomodoro")),
             Command::new("widget-reglages", tr!("Widget…")).group(tr!("Réglages")).icon(Icon::Settings),
             Command::new("mute", if self.data.settings.sons { tr!("Couper les sons") } else { tr!("Activer les sons") }).group(tr!("Réglages")).icon(Icon::Mute),
@@ -1577,6 +1695,7 @@ impl App {
             return;
         }
         let Some(id) = self.sel else { return };
+        self.vers_sel = true;
         let Some(i) = self.shown.iter().position(|&x| x == id) else { return };
         if up && i > 0 {
             let before = self.shown[i - 1];
@@ -1699,6 +1818,7 @@ impl App {
                     None => n - 1,
                 };
                 self.sel = Some(self.shown[j as usize]);
+                self.vers_sel = true;
             }
         }
         match r {
@@ -1858,12 +1978,122 @@ mod tests {
         assert!(a.data.get(id2).unwrap().important);
         assert!(a.add_parsed("   ", View::MyDay).is_none());
         a.pomo_start(Some(id));
-        a.save_now();
+        a.save_now().unwrap();
         assert!(a.pomo.is_some(), "fermer la fenêtre n'arrête pas le pomodoro");
         a.pomo = None;
         let back: Data = socle::settings::load_from(&a.path);
         assert_eq!(back.tasks.len(), 2);
         assert_eq!(back, a.data);
+    }
+
+    /// Une image, sans fenêtre.
+    fn image(a: &mut App, ctx: &egui::Context, l: f32, h: f32) -> Vec<(String, Rect, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(l, h))), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| a.frame(ui));
+        let t = textes(&out);
+        vide(out);
+        t
+    }
+
+    /// Cinquante tâches enregistrées, une sauvegarde de la veille, puis `abimer` le fichier.
+    fn cinquante(nom: &str) -> PathBuf {
+        let mut a = app(nom);
+        for i in 0..50 {
+            a.add_parsed(&format!("tâche {i}"), View::MyDay);
+        }
+        a.save_now().unwrap();
+        let hier = crate::export::dossier(&a.path).join(format!("taches-{}.json", a.today - CDur::days(1)));
+        std::fs::create_dir_all(hier.parent().unwrap()).unwrap();
+        std::fs::copy(&a.path, hier).unwrap();
+        a.path.clone()
+    }
+
+    fn sur_disque(p: &std::path::Path) -> usize {
+        crate::fichier::charger(p).map_or(0, |d| d.0.tasks.len())
+    }
+
+    /// Le fichier illisible était remplacé, sans un mot, par une liste vide (D3).
+    #[test]
+    fn fichier_illisible_jamais_remplace() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        let p = cinquante("abime");
+        let entier = std::fs::read(&p).unwrap();
+        std::fs::write(&p, &entier[..entier.len() / 2]).unwrap();
+        let mut a = App::new(&ctx, p.clone());
+        assert!(a.bloque());
+        assert!(a.blocage_tick().is_some() && a.blocage_tick().is_none(), "annoncé une fois");
+        // rien de ce qui arrive pendant ce temps n'écrit
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        a.on_args(&s(&["--ajouter", "reçue pendant ce temps"]));
+        a.on_show();
+        a.touch();
+        a.tick();
+        a.flush().unwrap();
+        assert_eq!(std::fs::read(&p).unwrap().len(), entier.len() / 2, "intact");
+        assert_eq!(a.en_attente.len(), 1);
+        // rien ne se chevauche ni ne sort de la fenêtre
+        for l in [340.0, 1000.0] {
+            image(&mut a, &ctx, l, 700.0);
+            let t = image(&mut a, &ctx, l, 700.0);
+            assert!(t.iter().any(|x| x.0.contains("50")) && t.iter().all(|x| x.2.left() >= 0.0 && x.2.right() <= l), "{t:?}");
+        }
+        // reprise de la sauvegarde ; le fichier abîmé reste à côté
+        let s = a.blocage.as_ref().unwrap().sauvegardes[0].path.clone();
+        a.debloquer(Some(&s));
+        assert!(a.out.relire);
+        let b = App::new(&ctx, p.clone());
+        assert!(!b.bloque() && b.data.tasks.len() == 50);
+        let copies = std::fs::read_dir(p.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".bad")).count();
+        assert_eq!(copies, 1);
+        // une seule valeur inconnue : les cinquante tâches sont là
+        let texte = String::from_utf8(entier).unwrap().replacen("\"Jamais\"", "\"Mois\"", 1);
+        std::fs::write(&p, texte).unwrap();
+        let mut c = App::new(&ctx, p.clone());
+        assert!(!c.bloque() && c.data.tasks.len() == 50 && c.toasts.current().is_some());
+        c.add_parsed("une de plus", View::MyDay);
+        c.save_now().unwrap();
+        assert_eq!(sur_disque(&p), 51);
+    }
+
+    /// Occupé au démarrage (antivirus, copie) : l'appli attend, puis reprend tout.
+    #[test]
+    fn fichier_occupe_puis_libre() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = egui::Context::default();
+        let p = cinquante("occupe");
+        let verrou = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        let mut a = App::new(&ctx, p.clone());
+        assert!(a.bloque() && a.blocage_tick().is_none() && !a.out.relire);
+        drop(verrou);
+        a.blocage_tick();
+        assert!(a.out.relire && !App::new(&ctx, p.clone()).bloque());
+        assert_eq!(sur_disque(&p), 50);
+    }
+
+    /// Écriture refusée : le script recevait `ok:true`, et l'appli croyait avoir enregistré (D7).
+    #[test]
+    fn ecriture_refusee_est_dite() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = egui::Context::default();
+        let p = cinquante("refus");
+        let mut a = App::new(&ctx, p.clone());
+        let args: Vec<String> = ["--ajouter", "par un script", "--json", "--reponse", "4294967290"].iter().map(|s| s.to_string()).collect();
+        let reponse = std::env::temp_dir().join("Tasks-reponse-4294967290.json");
+        let envoyer = |a: &mut App| {
+            a.on_args(&args);
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&reponse).unwrap()).unwrap();
+            let _ = std::fs::remove_file(&reponse);
+            v["ok"] == true
+        };
+        let verrou = std::fs::OpenOptions::new().read(true).share_mode(1).open(&p).unwrap(); // lisible, pas remplaçable
+        assert!(!envoyer(&mut a), "le script doit savoir que rien n'est enregistré");
+        assert_eq!(a.data.tasks.len(), 50, "et rien n'a changé");
+        a.add_parsed("à la main", View::MyDay);
+        assert!(a.save_now().is_err() && a.dirty.is_some() && a.toasts.current().is_some());
+        drop(verrou);
+        assert!(envoyer(&mut a) && a.dirty.is_none());
+        assert_eq!(sur_disque(&p), 52);
     }
 
     #[test]
@@ -2148,6 +2378,9 @@ mod tests {
     /// Aucun texte n'en recouvre un autre ni ne sort de la fenêtre, de 340 à 1300 points.
     #[test]
     fn rien_ne_se_chevauche() {
+        if std::env::var("TASKS_LANGUE_ESSAI").as_deref() == Ok("en") {
+            socle::i18n::init(&[("en", include_str!("../lang/en.txt"))], "en");
+        }
         let mut a = app("etroit");
         for (i, s) in ["Renvoyer le formulaire de la CAF hier 18h #administratif !", "Préparer la présentation client pour la réunion du comité demain 14h #travail", "Pompes x8 #sport", "arroser tous les 3 jours après avoir coché #maison", "lire https://exemple.fr/une/adresse/bien/longue/a/souhait 12 mars 2028 9h", "Cadeau 3 mars à partir du 1 mars", "Vieux 1/11/2026", "Sans date"].iter().enumerate() {
             let id = a.add_parsed(s, View::MyDay).unwrap();
@@ -2202,6 +2435,153 @@ mod tests {
         assert!(fautes.is_empty(), "{} fautes : {:#?}", fautes.len(), fautes.iter().take(40).collect::<Vec<_>>());
     }
 
+    /// Le même essai en anglais, dans un autre processus : la langue vaut pour tout le programme.
+    #[test]
+    fn rien_ne_se_chevauche_en_anglais() {
+        use std::os::windows::process::CommandExt;
+        let s = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "app::tests::rien_ne_se_chevauche"]).env("TASKS_LANGUE_ESSAI", "en").creation_flags(0x0800_0000).output().unwrap();
+        assert!(s.status.success(), "{}", String::from_utf8_lossy(&s.stdout));
+    }
+
+    fn touche(key: Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]
+    }
+
+    /// Une image avec des évènements ; l'horloge avance pour que le défilement se pose.
+    fn jouer(a: &mut App, ctx: &egui::Context, l: f32, events: Vec<egui::Event>) -> Vec<(String, Rect, Rect)> {
+        let t = ctx.input(|i| i.time) + 0.1;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(l, 700.0))), time: Some(t), events, focused: true, ..Default::default() };
+        let out = ctx.run_ui(input, |ui| a.frame(ui));
+        let v = textes(&out);
+        vide(out);
+        v
+    }
+
+    /// D17 : après quarante ↓ la tâche choisie était hors de l'écran.
+    #[test]
+    fn la_liste_suit_la_selection() {
+        let mut a = app("suivre");
+        for i in 0..60 {
+            a.add_parsed(&format!("tâche numéro {i}"), View::List(DEFAULT_LIST));
+        }
+        (a.view, a.focus_new) = (View::List(DEFAULT_LIST), false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        for k in [Key::ArrowDown, Key::ArrowUp] {
+            for _ in 0..45 {
+                jouer(&mut a, &ctx, 1000.0, touche(k));
+            }
+            let titre = a.data.get(a.sel.unwrap()).unwrap().title.clone();
+            let vus = jouer(&mut a, &ctx, 1000.0, vec![]);
+            // une fois dans la liste, une fois dans le détail
+            assert!(vus.iter().any(|(s, coupe, entier)| *s == titre && coupe.height() > entier.height() * 0.9 && entier.left() < 600.0), "« {titre} » hors de l'écran : {vus:?}");
+        }
+    }
+
+    /// D18 : le matin, « 1 » s'écrivait dans le champ au lieu d'ajouter la suggestion.
+    #[test]
+    fn une_touche_ajoute_la_suggestion() {
+        let mut a = app("matin");
+        let id = a.add_parsed("en retard", View::List(DEFAULT_LIST)).unwrap();
+        a.data.get_mut(id).unwrap().due = Some(a.today - CDur::days(1));
+        a.on_show();
+        assert!(a.suggest_open);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        let mut e = touche(Key::Num1);
+        e.push(egui::Event::Text("1".into()));
+        jouer(&mut a, &ctx, 1000.0, e);
+        assert!(a.new_text.is_empty() && a.data.get(id).unwrap().in_my_day(a.today));
+    }
+
+    /// D19 : une tâche partie dans une autre liste disparaissait sans un mot.
+    #[test]
+    fn ajout_ailleurs_est_dit() {
+        let mut a = app("ailleurs");
+        a.view = View::List(DEFAULT_LIST);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        let ajouter = |a: &mut App, s: &str| {
+            a.focus_new = true;
+            jouer(a, &ctx, 1000.0, vec![]);
+            jouer(a, &ctx, 1000.0, vec![egui::Event::Text(s.into())]);
+            jouer(a, &ctx, 1000.0, touche(Key::Enter));
+        };
+        ajouter(&mut a, "ici");
+        assert!(a.data.tasks.len() == 1 && a.toasts.current().is_none(), "elle se voit : rien à dire");
+        ajouter(&mut a, "lait #courses");
+        assert!(a.data.tasks.len() == 2 && a.toasts.current().is_some());
+    }
+
+    /// D12 : la croix effaçait aussi les rappels qu'on ne voyait pas ; D16 : la pause comptait
+    /// comme du travail ; D22 : le widget sans pomodoro ; D26 : l'étape tapée sans Entrée.
+    #[test]
+    fn rien_ne_se_perd_en_silence() {
+        let mut a = app("silence");
+        let ids: Vec<u64> = (0..7).map(|i| a.add_parsed(&format!("r{i}"), View::MyDay).unwrap()).collect();
+        a.data.rappels = ids.clone();
+        a.fermer_rappels();
+        assert_eq!(a.data.rappels, ids[5..]);
+        a.fermer_rappels();
+        assert!(a.data.rappels.is_empty());
+
+        let grise = |a: &App| !a.commands().iter().find(|c| c.id == "widget-main").unwrap().enabled;
+        assert!(!grise(&a), "le widget montre la prochaine tâche");
+        a.data.settings.widget = false;
+        assert!(grise(&a));
+
+        // parti depuis 6 min, dont 5 de pause : une seule de travail
+        a.pomo_start(None);
+        a.pomo.as_mut().unwrap().end -= Duration::from_secs(60);
+        a.absent(now() - CDur::minutes(6), false);
+        a.de_retour();
+        assert_eq!(a.absence_min(), Some(1));
+        a.trancher(true);
+        a.pomo_stop();
+        assert!((55..70).contains(&a.data.free_spent), "{}", a.data.free_spent);
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        (a.view, a.sel, a.focus_new) = (View::MyDay, Some(ids[0]), false);
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        ctx.memory_mut(|m| m.request_focus(Id::unique("d-nouvelle-etape")));
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        jouer(&mut a, &ctx, 1000.0, vec![egui::Event::Text("mesurer".into())]);
+        a.sel = Some(ids[1]);
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        let etapes = |a: &App, i: usize| a.data.get(ids[i]).unwrap().steps.iter().map(|s| s.title.clone()).collect::<Vec<_>>();
+        assert_eq!((etapes(&a, 0), etapes(&a, 1).len(), a.step_text.as_str()), (vec!["mesurer".to_string()], 0, ""));
+    }
+
+    /// V1 : le détail ne montre que ce qui est rempli, et ne propose jamais le Pomodoro.
+    #[test]
+    fn detail_sans_lignes_vides() {
+        let mut a = app("detail");
+        let id = a.add_parsed("simple", View::List(DEFAULT_LIST)).unwrap();
+        (a.view, a.sel, a.focus_new) = (View::List(DEFAULT_LIST), Some(id), false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        let lignes = |a: &mut App| {
+            jouer(a, &ctx, 1000.0, vec![]);
+            let v = jouer(a, &ctx, 1000.0, vec![]);
+            let noms = [tr!("Échéance"), tr!("Début"), tr!("Rappel"), tr!("Répéter"), tr!("Ma journée"), tr!("Compteur"), tr!("Pomodoro")];
+            // à droite de la liste seulement
+            noms.into_iter().filter(|n| v.iter().any(|(s, r, _)| s == n && r.left() > 660.0)).map(str::to_string).collect::<Vec<_>>()
+        };
+        assert!(lignes(&mut a).is_empty(), "rien de rempli, rien de montré");
+        a.data.get_mut(id).unwrap().dater(Some(a.today));
+        a.data.get_mut(id).unwrap().spent = 60;
+        a.detail_for = None;
+        assert_eq!(lignes(&mut a), ["Échéance", "Pomodoro"]);
+        // Ctrl+T sur une tâche sans échéance : la ligne apparaît, prête à écrire
+        a.data.get_mut(id).unwrap().dater(None);
+        a.run(&ctx, "due");
+        assert!(lignes(&mut a).contains(&"Échéance".to_string()));
+        assert!(ctx.memory(|m| m.has_focus(Id::unique("d-echeance"))));
+    }
+
     #[test]
     fn absence_garder_ou_jeter() {
         let mut a = app("absence");
@@ -2216,11 +2596,10 @@ mod tests {
         assert_eq!(a.absence_min(), Some(12));
         a.trancher(false);
         assert!(a.pomo.as_ref().unwrap().running() && pres(&a, 25), "jeté");
+        a.pomo.as_mut().unwrap().end -= min(12);
         a.absent(now() - CDur::minutes(12), true);
         a.tick();
         assert!(a.absence_min().is_none(), "verrouillé : une souris qui bouge ne compte pas");
-        a.pomo.as_mut().unwrap().paused = Some(min(25));
-        a.absence.as_mut().unwrap().reste = min(25);
         a.de_retour();
         a.trancher(true);
         assert!(a.pomo.as_ref().unwrap().running() && pres(&a, 13), "gardé");

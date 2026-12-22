@@ -345,3 +345,17 @@ Garder = Keep
 Jeter = Discard
 Compter ces minutes = Count these minutes
 Reprendre où j'en étais = Resume where I left off
+
+# --- Fichier de tâches illisible ou occupé ---
+Fichier de tâches illisible = Task file unreadable
+Fichier de tâches occupé = Task file in use
+Il est gardé tel quel. = It is kept as is.
+Un autre programme le tient. Nouvel essai chaque seconde. = Another program holds it. Retrying every second.
+Reprendre {jour} : {n} tâche|Reprendre {jour} : {n} tâches = Use {jour}: {n} task|Use {jour}: {n} tasks
+Repartir d'une liste vide = Start with an empty list
+Ouvrir le dossier = Open the folder
+aujourd'hui = today
+copie impossible = copy failed
+contenu inattendu = unexpected content
+{n} valeur illisible laissée de côté, copie gardée|{n} valeurs illisibles laissées de côté, copie gardée = {n} unreadable value skipped, copy kept|{n} unreadable values skipped, copy kept
+Ajoutée à {l} = Added to {l}

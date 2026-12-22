@@ -1,6 +1,6 @@
 [package]
 name = "taches"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 description = "Gestionnaire de tâches local pour Windows, inspiré de Microsoft To Do, en Rust"
 license = "GPL-3.0-or-later"

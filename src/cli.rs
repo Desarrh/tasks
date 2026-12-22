@@ -8,7 +8,8 @@
 //!   `%TEMP%\Tasks-reponse-<pid>.json`, une fois le fichier de tâches enregistré.
 
 use crate::export::{self, Format};
-use crate::model::{DATA_VERSION, DEFAULT_LIST, Data, Step, Task, backup_old};
+use crate::fichier::{self, charger};
+use crate::model::{DATA_VERSION, DEFAULT_LIST, Data, Task};
 use crate::{app, nlp, sound};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Value, json};
@@ -34,12 +35,7 @@ fn when(due: Option<NaiveDate>, remind: Option<NaiveDateTime>) -> Value {
 pub fn comprendre(text: &str, now: NaiveDateTime) -> String {
     let p = nlp::parse(text, now);
     let repetition = p.repeat.as_ref().map(|r| r.describe(p.due.unwrap_or(now.date())));
-    json!({"v": 1, "titre": p.title, "liste": p.list, "echeance": when(p.due, p.remind), "important": p.important, "compteur": p.target, "repetition": repetition}).to_string()
-}
-
-/// Lecture sans effet de bord (pas de copie `.bad`).
-pub fn load(path: &Path) -> Data {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    json!({"v": 1, "titre": p.title, "liste": p.list, "echeance": when(p.due, p.remind), "debut": p.debut.map(|d| d.to_string()), "important": p.important, "compteur": p.target, "repetition": repetition}).to_string()
 }
 
 /// Ce que `--lister` montre.
@@ -227,9 +223,9 @@ fn appliquer(d: &mut Data, args: &[String], now: NaiveDateTime) -> Result<Value,
 fn echeance(d: &mut Data, id: u64, v: &str, now: NaiveDateTime) -> Result<(), String> {
     let quand = if rien(v) { None } else { Some(date(v, now)?) };
     let Some(t) = d.get_mut(id) else { return Ok(()) };
-    t.due = quand.map(|q| q.0);
+    t.dater(quand.map(|q| q.0));
     if let Some((j, Some(h))) = quand {
-        (t.remind, t.reminded) = (Some(j.and_time(h)), false);
+        t.rappeler(Some(j.and_time(h)));
     }
     t.touched = now;
     Ok(())
@@ -262,9 +258,10 @@ fn modifier(d: &mut Data, id: u64, args: &[String], now: NaiveDateTime) -> Resul
             }
             "--repeter" if rien(v) => d.set_repeat(id, None, today),
             "--repeter" => {
-                let r = nlp::parse(v, now).repeat.ok_or_else(|| tr!("répétition non comprise : {s}", s = v))?;
+                let r = nlp::parse_champ(v, now).repeat.ok_or_else(|| tr!("répétition non comprise : {s}", s = v))?;
                 d.set_repeat(id, Some(r), today);
             }
+            "--etape" => d.ajouter_etape(id, v, now),
             _ => {
                 let Some(t) = d.get_mut(id) else { return Ok(()) };
                 match champ {
@@ -273,15 +270,15 @@ fn modifier(d: &mut Data, id: u64, args: &[String], now: NaiveDateTime) -> Resul
                     "--debut" => t.debut = if rien(v) { None } else { Some(date(v, now)?.0) },
                     "--rappel" => {
                         let r = if rien(v) { None } else { Some(date(v, now)?) };
-                        (t.remind, t.reminded) = (r.map(|(j, h)| j.and_time(h.unwrap_or(app::nine()))), false);
+                        t.rappeler(r.map(|(j, h)| j.and_time(h.unwrap_or(app::nine()))));
                     }
                     "--important" => t.important = oui_non(v)?,
                     "--ma-journee" => t.my_day = oui_non(v)?.then_some(today),
-                    "--compteur" => {
+                    _ => {
+                        // --compteur
                         let n: u32 = if rien(v) { 0 } else { v.trim().parse().ok().filter(|n| *n <= 999).ok_or_else(|| tr!("nombre attendu : {s}", s = v))? };
                         (t.target, t.count) = (n, t.count.min(n));
                     }
-                    _ => t.steps.push(Step { title: v.trim().to_string(), done: false }),
                 }
             }
         }
@@ -364,14 +361,21 @@ fn lecture(args: &[String], path: &Path, now: NaiveDateTime) -> Option<i32> {
         print!("{}", if nlp::english() { AIDE_EN } else { AIDE_FR });
         return Some(0);
     }
+    if !["--listes", "--corbeille", "--montrer", "--exporter"].iter().any(|c| has(c)) {
+        return None;
+    }
+    // un fichier illisible n'est pas une liste vide
+    let d = match charger(path) {
+        Ok((d, _)) => d,
+        Err(e) => return refus(e),
+    };
     if has("--listes") {
-        return sortie(listes(&load(path)));
+        return sortie(listes(&d));
     }
     if has("--corbeille") {
-        return sortie(corbeille(&load(path)));
+        return sortie(corbeille(&d));
     }
     if has("--montrer") {
-        let d = load(path);
         let id = arg(args, "--montrer").unwrap_or("");
         return match id.parse().ok().and_then(|i| d.get(i)) {
             Some(t) => sortie(json!({"v": 1, "ok": true, "tache": fiche(&d, t, now.date())})),
@@ -381,7 +385,7 @@ fn lecture(args: &[String], path: &Path, now: NaiveDateTime) -> Option<i32> {
     if has("--exporter") {
         let f = arg(args, "--exporter").unwrap_or("");
         let Some(format) = Format::lire(f) else { return refus(tr!("format inconnu (md, csv ou txt) : {s}", s = f)) };
-        let texte = export::exporter(&load(path), format, now.date());
+        let texte = export::exporter(&d, format, now.date());
         let Some(p) = arg(args, "--vers") else {
             print!("{texte}");
             return Some(0);
@@ -419,21 +423,12 @@ fn demander(args: &[String], path: &Path) -> i32 {
     }
 }
 
-/// Pour écrire : un fichier présent mais illisible n'est jamais remplacé par une liste vide.
-fn load_for_write(path: &Path) -> Result<Data, String> {
-    match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Data::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
 /// Commande appliquée directement au fichier (aucune instance ne tourne). Code de sortie.
 fn direct(args: &[String], path: &Path) -> i32 {
     let now = app::now();
-    backup_old(path);
-    let mut d = match load_for_write(path) {
-        Ok(mut d) => {
+    let mut d = match charger(path) {
+        Ok((mut d, perdus)) => {
+            fichier::garder(path, &d, perdus);
             d.version = d.version.max(DATA_VERSION);
             d
         }
@@ -473,7 +468,10 @@ pub fn run(args: &[String], path: &Path) -> Option<i32> {
     if has("--lister") {
         let which = arg(args, "--lister").filter(|w| !w.starts_with("--")).unwrap_or("tout");
         let max = arg(args, "--max").and_then(|v| v.parse().ok()).unwrap_or(20usize);
-        let d = load(path);
+        let d = match charger(path) {
+            Ok((d, _)) => d,
+            Err(e) => return Some(afficher(args, &reponse(&Err(e)))),
+        };
         let nom = arg(args, "--liste");
         let liste = nom.and_then(|l| d.find_list(l));
         if let (Some(l), None) = (nom, liste) {
@@ -498,7 +496,7 @@ pub fn run(args: &[String], path: &Path) -> Option<i32> {
         }
     } else {
         let Some(id) = arg(args, "--cocher").and_then(|v| v.parse::<u64>().ok()) else { return Some(2) };
-        if !load(path).get(id).is_some_and(|t| !t.is_done()) {
+        if !charger(path).is_ok_and(|(d, _)| d.get(id).is_some_and(|t| !t.is_done())) {
             return Some(2);
         }
     }
@@ -636,10 +634,10 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(direct(&s(&["--ajouter", "lait #courses"]), &path), 0);
         assert_eq!(direct(&s(&["--ajouter", "   "]), &path), 2);
-        let d = load(&path);
+        let d = charger(&path).unwrap().0;
         let id = d.tasks[0].id;
         assert_eq!(direct(&s(&["--cocher", &id.to_string()]), &path), 0);
-        assert!(load(&path).get(id).unwrap().is_done());
+        assert!(charger(&path).unwrap().0.get(id).unwrap().is_done());
         assert_eq!(direct(&s(&["--cocher", &id.to_string()]), &path), 2, "déjà cochée");
         assert_eq!(direct(&s(&["--cocher", "999"]), &path), 2);
         assert_eq!(run(&s(&["--cocher", "abc"]), &path), Some(2));
@@ -648,5 +646,9 @@ mod tests {
         std::fs::write(&path, "{ cassé").unwrap();
         assert_eq!(direct(&s(&["--ajouter", "lait"]), &path), 2);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ cassé");
+        // et il n'est pas montré comme une liste vide
+        for c in [&["--lister", "--json"][..], &["--listes"], &["--corbeille"], &["--montrer", "3"], &["--exporter", "md"]] {
+            assert_eq!(run(&s(c), &path), Some(2), "{c:?}");
+        }
     }
 }

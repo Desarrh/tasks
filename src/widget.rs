@@ -3,8 +3,8 @@
 //!
 //! - Fenêtre Win32 à elle, sur son propre thread : `WS_EX_LAYERED | WS_EX_TRANSPARENT |
 //!   WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, peinte par `UpdateLayeredWindow`
-//!   (alpha par pixel : fond réglable jusqu'à 0 %, texte détouré pour rester lisible).
-//! - « Prendre la main » (raccourci global, ou Ctrl+K dans Tâches) : la souris ne traverse plus,
+//!   (alpha par pixel : fond réglable jusqu'à 0 %, sans contour autour du texte).
+//! - « Prendre la main » (raccourci global, ou Ctrl+K dans Tasks) : la souris ne traverse plus,
 //!   on peut déplacer le widget et cliquer ses boutons ; il redevient traversant 1,5 s après que
 //!   la souris l'a quitté (ou 8 s sans y venir).
 //! - Masqué par un raccourci global, et tout seul quand une appli est en plein écran
@@ -103,6 +103,8 @@ const WM_CONFIG: u32 = WM_APP + 2;
 const WM_COIN: u32 = WM_APP + 3;
 const WM_MAIN: u32 = WM_APP + 4;
 const MINUTERIE_MAIN: usize = 1;
+/// revoit le plein écran : une vidéo passe en F11 sans changer de fenêtre
+const MINUTERIE_PLEIN: usize = 2;
 
 fn send(e: Event) {
     if let Ok(s) = SINK.lock()
@@ -296,8 +298,8 @@ fn couper(p: &egui::Painter, s: &str, font: &FontId, max: f32) -> String {
     "…".into()
 }
 
-/// Peint le bloc « Maintenant » à partir de `o` (coin haut gauche). `cadre` : fond, liseré et
-/// texte détouré (widget) ; sans, le bloc est posé sur la fenêtre (onglet Pomodoro).
+/// Peint le bloc « Maintenant » à partir de `o` (coin haut gauche). `cadre` : fond et liseré
+/// (widget) ; sans, le bloc est posé sur la fenêtre (onglet Pomodoro).
 /// Renvoie les rectangles des boutons (en points).
 pub fn peindre(p: &egui::Painter, o: Pos2, v: &Vue, survol: Option<usize>, main: bool, avec_cadre: bool) -> [Option<Rect>; 3] {
     let pal = &v.pal;
@@ -505,6 +507,16 @@ impl Etat {
     /// Montre, cache et peint selon l'état.
     fn appliquer(&mut self) {
         let montrer = self.doit_montrer();
+        if !self.hors_ecran {
+            // deux secondes, regroupées avec les autres réveils de Windows
+            unsafe {
+                if self.vue.montrer && self.config.plein_ecran {
+                    SetCoalescableTimer(self.hwnd, MINUTERIE_PLEIN, 2000, None, 1000);
+                } else {
+                    KillTimer(self.hwnd, MINUTERIE_PLEIN);
+                }
+            }
+        }
         if montrer {
             self.peindre();
             if !self.visible {
@@ -625,6 +637,10 @@ impl Etat {
 }
 
 unsafe extern "system" fn sur_premier_plan(_h: HWINEVENTHOOK, _ev: u32, _w: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
+    revoir_plein_ecran();
+}
+
+fn revoir_plein_ecran() {
     let change = avec(|e| {
         let p = plein_ecran(e.hwnd);
         let c = p != e.cache_plein;
@@ -698,6 +714,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_TIMER if wp == MINUTERIE_MAIN => {
             avec(|e| e.surveiller());
+            0
+        }
+        WM_TIMER if wp == MINUTERIE_PLEIN => {
+            revoir_plein_ecran();
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,

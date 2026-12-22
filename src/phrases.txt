@@ -1,0 +1,202 @@
+# langue|maintenant|phrase|titre|echeance|heure|repetition|compteur   (? = indifférent, - = rien)
+fr|2026-12-22 10:00|acheter du pain demain|acheter du pain|2026-12-23|-|-|-
+fr|2026-12-22 10:00|appeler Paul demain 14h|appeler Paul|2026-12-23|14:00|-|-
+fr|2026-12-22 10:00|appeler Paul demain à 14h30|appeler Paul|2026-12-23|14:30|-|-
+fr|2026-12-22 10:00|dentiste lundi 4 janvier 10h|dentiste|2027-01-04|10:00|-|-
+fr|2026-12-22 10:00|réunion vendredi 15 janvier|réunion|2027-01-15|-|-|-
+fr|2026-12-22 10:00|rendez-vous le mardi 12 janvier à 9h|rendez-vous|2027-01-12|09:00|-|-
+fr|2026-12-22 10:00|rendez-vous le jeudi 24|rendez-vous|2026-12-24|-|-|-
+fr|2026-12-22 10:00|rendez-vous jeudi|rendez-vous|2026-12-24|-|-|-
+fr|2026-12-22 10:00|réunion le jeudi|réunion|2026-12-24|-|-|-
+fr|2026-12-22 10:00|poubelles mardi|poubelles|2026-12-29|-|-|-
+fr|2026-12-22 10:00|courses après-demain|courses|2026-12-24|-|-|-
+fr|2026-12-22 10:00|courses après demain|courses|2026-12-24|-|-|-
+fr|2026-12-22 10:00|rendre le dossier dans deux jours|rendre le dossier|2026-12-24|-|-|-
+fr|2026-12-22 10:00|rappeler le garage dans une heure|rappeler le garage|2026-12-22|11:00|-|-
+fr|2026-12-22 10:00|sortir le gâteau dans 1h30|sortir le gâteau|2026-12-22|11:30|-|-
+fr|2026-12-22 10:00|sortir le linge dans 45 min|sortir le linge|2026-12-22|10:45|-|-
+fr|2026-12-22 10:00|vérifier le four dans une demi-heure|vérifier le four|2026-12-22|10:30|-|-
+fr|2026-12-22 10:00|contrôle technique dans un mois|contrôle technique|2027-01-22|-|-|-
+fr|2026-12-22 10:00|rappeler dans 15 jours|rappeler|2027-01-06|-|-|-
+fr|2026-12-22 10:00|rappeler dans 3 semaines|rappeler|2027-01-12|-|-|-
+fr|2026-12-22 10:00|refaire le passeport dans 2 ans|refaire le passeport|2028-12-22|-|-|-
+fr|2026-12-22 10:00|payer le loyer le 1er|payer le loyer|2027-01-01|-|-|-
+fr|2026-12-22 10:00|impôts le 1er mars|impôts|2027-03-01|-|-|-
+fr|2026-12-22 10:00|1er janvier appeler mamie|appeler mamie|2027-01-01|-|-|-
+fr|2026-12-22 10:00|anniversaire de Léa 29 février|anniversaire de Léa|2028-02-29|-|-|-
+fr|2026-12-22 10:00|facture 31 janvier|facture|2027-01-31|-|-|-
+fr|2026-12-22 10:00|facture le 31|facture|2026-12-31|-|-|-
+fr|2026-12-22 10:00|facture 31/02|facture 31/02|-|-|-|-
+fr|2026-12-22 10:00|voyage 12/03/2027|voyage|2027-03-12|-|-|-
+fr|2026-12-22 10:00|voyage 2027-03-12|voyage|2027-03-12|-|-|-
+fr|2026-12-22 10:00|voyage 12-03-2027|voyage|2027-03-12|-|-|-
+fr|2026-12-22 10:00|voyage 12.03.2027|voyage|2027-03-12|-|-|-
+fr|2026-12-22 10:00|le 24 décembre à 18h préparer le dîner|préparer le dîner|2026-12-24|18:00|-|-
+fr|2026-12-22 10:00|25 déc 8h ouvrir les cadeaux|ouvrir les cadeaux|2026-12-25|08:00|-|-
+fr|2026-12-22 10:00|film ce soir|film|2026-12-22|19:00|-|-
+fr|2026-12-22 10:00|film demain soir|film|2026-12-23|19:00|-|-
+fr|2026-12-22 10:00|film ce soir 21h|film|2026-12-22|21:00|-|-
+fr|2026-12-22 10:00|film ce soir à 21h|film|2026-12-22|21:00|-|-
+fr|2026-12-22 10:00|train demain matin 8h|train|2026-12-23|08:00|-|-
+fr|2026-12-22 10:00|train demain matin à 7h15|train|2026-12-23|07:15|-|-
+fr|2026-12-22 10:00|réunion lundi matin 10h30|réunion|2026-12-28|10:30|-|-
+fr|2026-12-22 10:00|train 8h demain matin|train|2026-12-23|08:00|-|-
+fr|2026-12-22 10:00|réunion demain après-midi|réunion|2026-12-23|1?:00|-|-
+fr|2026-12-22 10:00|déjeuner demain midi|déjeuner|2026-12-23|12:00|-|-
+fr|2026-12-22 10:00|appeler maman à 18 heures|appeler maman|2026-12-22|18:00|-|-
+fr|2026-12-22 10:00|appeler maman à 14 h 30|appeler maman|2026-12-22|14:30|-|-
+fr|2026-12-22 10:00|appeler maman vers 18h|appeler maman|2026-12-22|18:00|-|-
+fr|2026-12-22 10:00|réunion 14h-15h30 demain|réunion|2026-12-23|14:00|-|-
+fr|2026-12-22 10:00|réunion de 14h à 16h demain|réunion|2026-12-23|14:00|-|-
+fr|2026-12-22 10:00|finir le rapport la semaine prochaine|finir le rapport|2026-12-28|-|-|-
+fr|2026-12-22 10:00|semaine prochaine finir le rapport|finir le rapport|2026-12-28|-|-|-
+fr|2026-12-22 10:00|réserver l'hôtel ce week-end|réserver l'hôtel|2026-12-26|-|-|-
+fr|2026-12-22 10:00|bilan fin du mois|bilan|2026-12-31|-|-|-
+fr|2026-12-22 10:00|assurance le mois prochain|assurance|2027-01-??|-|-|-
+fr|2026-12-22 10:00|voir le notaire vendredi en huit|voir le notaire|2027-01-01|-|-|-
+fr|2026-12-22 10:00|rendre le livre avant vendredi|rendre le livre|2026-12-25|-|-|-
+fr|2026-12-22 10:00|rapport pour lundi|rapport|2026-12-28|-|-|-
+fr|2026-12-22 10:00|demain, appeler la banque|appeler la banque|2026-12-23|-|-|-
+fr|2026-12-22 10:00|appeler la banque demain!|appeler la banque|2026-12-23|-|-|-
+fr|2026-12-22 10:00|appeler la banque demain ?|appeler la banque ?|2026-12-23|-|-|-
+fr|2026-12-22 10:00|appeler la banque (demain)|appeler la banque|2026-12-23|-|-|-
+fr|2026-12-22 10:00|demain : appeler la banque|?|2026-12-23|-|-|-
+fr|2026-12-22 10:00|dentiste lun. 4 janv. 10h|dentiste|2027-01-04|10:00|-|-
+fr|2026-12-22 10:00|réunion mer. 10h|réunion|2026-12-23|10:00|-|-
+fr|2026-12-22 10:00|aujourd'hui 17h récupérer le colis|récupérer le colis|2026-12-22|17:00|-|-
+fr|2026-12-22 10:00|tous les jours médicament 8h|médicament|2026-12-23|08:00|tous les jours|-
+fr|2026-12-22 10:00|médicament chaque matin|médicament|2026-12-23|09:00|tous les jours|-
+fr|2026-12-22 10:00|médicament tous les matins à 8h|médicament|2026-12-23|08:00|tous les jours|-
+fr|2026-12-22 10:00|médicament tous les soirs|médicament|2026-12-22|19:00|tous les jours|-
+fr|2026-12-22 10:00|poubelles tous les mardis|poubelles|2026-12-22|-|chaque mardi|-
+fr|2026-12-22 10:00|poubelles un mardi sur deux|poubelles|2026-12-??|-|2 semaines|-
+fr|2026-12-22 10:00|ménage tous les week-ends|ménage|2026-12-26|-|samedi|-
+fr|2026-12-22 10:00|loyer tous les 1er du mois|loyer|2027-01-01|-|1er|-
+fr|2026-12-22 10:00|loyer le 1er de chaque mois|loyer|2027-01-01|-|1er|-
+fr|2026-12-22 10:00|facture tous les 31 du mois|facture|2026-12-31|-|31|-
+fr|2026-12-22 10:00|paie le dernier jour du mois|paie|2026-12-31|-|dernier jour|-
+fr|2026-12-22 10:00|sport tous les lundis et jeudis à 18h30|sport|2026-12-24|18:30|lundi et jeudi|-
+fr|2026-12-22 10:00|sport 3 fois par semaine|sport|-|-|-|3
+fr|2026-12-22 10:00|boire de l'eau x8|boire de l'eau|-|-|-|8
+fr|2026-12-22 10:00|vidange tous les 6 mois|vidange|?|-|6 mois|-
+fr|2026-12-22 10:00|impôts chaque trimestre|impôts|?|-|3 mois|-
+fr|2026-12-22 10:00|anniversaire de Tom chaque année le 29 février|anniversaire de Tom|2028-02-29|-|chaque année|-
+fr|2026-12-22 10:00|cours du lundi au vendredi 9h|cours|2026-12-23|09:00|ouvrés|-
+fr|2026-12-22 10:00|arroser tous les 3 jours après avoir coché|arroser|?|-|après avoir coché|-
+fr|2026-12-22 10:00|appeler New York demain 18h UTC|?|2026-12-23|19:00|-|-
+fr|2026-12-22 10:00|rapport annuel|rapport annuel|-|-|-|-
+fr|2026-12-22 10:00|préparer l'entretien annuel vendredi|préparer l'entretien annuel|2026-12-25|-|-|-
+fr|2026-12-22 10:00|résilier l'abonnement mensuel|résilier l'abonnement mensuel|-|-|-|-
+fr|2026-12-22 10:00|lire le quotidien|lire le quotidien|-|-|-|-
+fr|2026-12-22 10:00|réviser la BMW X5|réviser la BMW X5|-|-|-|-
+fr|2026-12-22 10:00|acheter 1/2 livre de beurre|acheter 1/2 livre de beurre|-|-|-|-
+fr|2026-12-22 10:00|contacter le support 24/7|contacter le support 24/7|-|-|-|-
+fr|2026-12-22 10:00|acheter une crème du soir|acheter une crème du soir|-|-|-|-
+fr|2026-12-22 10:00|écrire ma routine du matin|écrire ma routine du matin|-|-|-|-
+fr|2026-12-22 10:00|réserver 2h de salle|réserver 2h de salle|-|-|-|-
+fr|2026-12-22 10:00|monter la vidéo de 1h45|monter la vidéo de 1h45|-|-|-|-
+fr|2026-12-22 10:00|acheter Midi Libre|acheter Midi Libre|-|-|-|-
+fr|2026-12-22 10:00|classer le dossier mars 2027|classer le dossier mars 2027|-|-|-|-
+fr|2026-12-22 10:00|changer les pneus à partir du 15 mars|changer les pneus|-|-|-|-
+fr|2026-12-31 23:30|réveil demain 8h|réveil|2027-01-01|08:00|-|-
+fr|2026-12-22 23:30|sortir le plat dans 45 min|sortir le plat|2026-12-23|00:15|-|-
+fr|2026-12-22 15:00|appeler ce matin|appeler|2026-12-22|09:00|-|-
+fr|2027-01-31 10:00|rappeler dans 1 mois|rappeler|2027-02-28|-|-|-
+fr|2028-02-29 10:00|fête chaque année|fête|2028-02-29|-|chaque année|-
+fr|2026-12-28 10:00|réunion lundi prochain|réunion|2027-01-04|-|-|-
+fr|2027-03-27 22:00|vérifier la sauvegarde demain 2h30|vérifier la sauvegarde|2027-03-28|02:30|-|-
+en|2026-12-22 10:00|buy milk tomorrow 6pm #groceries !|buy milk|2026-12-23|18:00|-|-
+en|2026-12-22 10:00|dentist Monday, Jan 4 10am|dentist|2027-01-04|10:00|-|-
+en|2026-12-22 10:00|dentist on Friday January 15th at 3pm|dentist|2027-01-15|15:00|-|-
+en|2026-12-22 10:00|call Bob tomorrow morning 8am|call Bob|2026-12-23|08:00|-|-
+en|2026-12-22 10:00|dinner tonight 8pm|dinner|2026-12-22|20:00|-|-
+en|2026-12-22 10:00|dinner tonight at 8|dinner|2026-12-22|20:00|-|-
+en|2026-12-22 10:00|call mom in an hour|call mom|2026-12-22|11:00|-|-
+en|2026-12-22 10:00|check the oven in half an hour|check the oven|2026-12-22|10:30|-|-
+en|2026-12-22 10:00|report in two days|report|2026-12-24|-|-|-
+en|2026-12-22 10:00|meeting in 90 minutes|meeting|2026-12-22|11:30|-|-
+en|2026-12-22 10:00|groceries the day after tomorrow|groceries|2026-12-24|-|-|-
+en|2026-12-22 10:00|report next month|report|2027-01-??|-|-|-
+en|2026-12-22 10:00|clean garage this weekend|clean garage|2026-12-26|-|-|-
+en|2026-12-22 10:00|close books end of month|close books|2026-12-31|-|-|-
+en|2026-12-22 10:00|pay rent on the 1st|pay rent|2027-01-01|-|-|-
+en|2026-12-22 10:00|pay rent on 1/15|pay rent|2027-01-15|-|-|-
+en|2026-12-22 10:00|pay rent 2027-01-15|pay rent|2027-01-15|-|-|-
+en|2026-12-22 10:00|pay rent Jan 15, 2027|pay rent|2027-01-15|-|-|-
+en|2026-12-22 10:00|birthday Feb 29|birthday|2028-02-29|-|-|-
+en|2026-12-22 10:00|pay on Dec. 31|pay|2026-12-31|-|-|-
+en|2026-12-22 10:00|take pills every morning|take pills|2026-12-23|09:00|every day|-
+en|2026-12-22 10:00|take pills every day at 8am|take pills|2026-12-23|08:00|every day|-
+en|2026-12-22 10:00|gym every mon and thu|gym|2026-12-24|-|Monday and Thursday|-
+en|2026-12-22 10:00|gym Mon 6pm|gym|2026-12-28|18:00|-|-
+en|2026-12-22 10:00|trash every other Tuesday|trash|2026-12-22|-|2 weeks|-
+en|2026-12-22 10:00|rent every 1st of the month|rent|2027-01-01|-|1st|-
+en|2026-12-22 10:00|payroll the last day of the month|payroll|2026-12-31|-|last day|-
+en|2026-12-22 10:00|standup every weekday 9am|standup|2026-12-23|09:00|weekdays|-
+en|2026-12-22 10:00|standup daily at 9:30|standup|2026-12-23|09:30|every day|-
+en|2026-12-22 10:00|taxes every 3 months|taxes|?|-|3 months|-
+en|2026-12-22 10:00|dentist next Tuesday|dentist|2026-12-29|-|-|-
+en|2026-12-22 10:00|lunch tomorrow noon|lunch|2026-12-23|12:00|-|-
+en|2026-12-22 10:00|call John 18:30|call John|2026-12-22|18:30|-|-
+en|2026-12-22 10:00|call John 6:30 p.m.|call John|2026-12-22|18:30|-|-
+en|2026-12-22 10:00|tomorrow: call John|call John|2026-12-23|-|-|-
+en|2026-12-22 10:00|submit by Friday|submit|2026-12-25|-|-|-
+en|2026-12-22 10:00|call client tomorrow 9am PST|?|2026-12-23|18:00|-|-
+en|2026-12-22 10:00|water plants every 3 days after completion|water plants|?|-|after completion|-
+en|2026-12-22 10:00|write the weekly report|write the weekly report|-|-|-|-
+en|2026-12-22 10:00|read the daily news|read the daily news|-|-|-|-
+en|2026-12-22 10:00|cancel yearly subscription|cancel yearly subscription|-|-|-|-
+en|2026-12-22 10:00|buy an evening dress|buy an evening dress|-|-|-|-
+en|2026-12-22 10:00|plan my morning routine|plan my morning routine|-|-|-|-
+en|2026-12-22 10:00|ask if 5 may join|ask if 5 may join|-|-|-|-
+en|2026-12-22 10:00|sell the X100 camera|sell the X100 camera|-|-|-|-
+en|2026-12-22 10:00|buy 1/2 lb of butter|buy 1/2 lb of butter|-|-|-|-
+# --- ajoutées avec la 0.13.0 : ce que l'audit a fait trouver, et des phrases qui ne sont pas des consignes
+fr|2026-12-22 10:00|préparer la réunion de lundi|préparer la réunion de lundi|-|-|-|-
+fr|2026-12-22 10:00|répondre au mail du 3 décembre|répondre au mail du 3 décembre|-|-|-|-
+fr|2026-12-22 10:00|compte rendu de lundi dernier|compte rendu de lundi dernier|-|-|-|-
+fr|2026-12-22 10:00|congés du 3 au 7 janvier|congés du 3 au 7 janvier|2027-01-03|-|-|-
+fr|2026-12-22 10:00|exercices du 1 au 10|exercices du 1 au 10|-|-|-|-
+fr|2026-12-22 10:00|sport 1h|sport 1h|-|-|-|-
+fr|2026-12-22 10:00|dormir 8 heures|dormir 8 heures|-|-|-|-
+fr|2026-12-22 10:00|goutte toutes les 8h|goutte toutes les 8h|-|-|-|-
+fr|2026-12-22 10:00|visiter le 1er étage|visiter le 1er étage|-|-|-|-
+fr|2026-12-22 10:00|étape 2/3 du dossier|étape 2/3 du dossier|-|-|-|-
+fr|2026-12-22 10:00|finir le jeu.|finir le jeu.|-|-|-|-
+fr|2026-12-22 10:00|voir la mer|voir la mer|-|-|-|-
+fr|2026-12-22 10:00|installer la version 1.2|installer la version 1.2|-|-|-|-
+fr|2026-12-22 10:00|acheter un jean taille 42|acheter un jean taille 42|-|-|-|-
+fr|2026-12-22 10:00|relire deux fois le contrat|relire deux fois le contrat|-|-|-|-
+fr|2026-12-22 10:00|regarder Le Dernier Métro|regarder Le Dernier Métro|-|-|-|-
+fr|2026-12-22 10:00|film demain soir 9h|film|2026-12-23|21:00|-|-
+fr|2026-12-22 10:00|appeler à 8h du soir|appeler|2026-12-22|20:00|-|-
+fr|2026-12-22 10:00|déclaration d'ici fin janvier|déclaration|2027-01-31|-|-|-
+fr|2026-12-22 10:00|bilan à la fin du mois|bilan|2026-12-31|-|-|-
+fr|2026-12-22 10:00|envoyer d'ici 18h|envoyer|2026-12-22|18:00|-|-
+fr|2026-12-22 10:00|réunion demain 14h puis courses à 18h|réunion puis courses à 18h|2026-12-23|14:00|-|-
+fr|2026-12-22 10:00|ménage tous les deux jours|ménage|?|-|2 jours|-
+fr|2026-12-22 10:00|yoga tous les lundis soir|yoga|2026-12-28|19:00|chaque lundi|-
+fr|2026-12-22 10:00|draps une semaine sur deux|draps|?|-|2 semaines|-
+fr|2026-12-22 10:00|médicament trois fois par jour|médicament|-|-|-|3
+fr|2026-12-22 10:00|dîner le 12 avec Paul|dîner avec Paul|2027-01-12|-|-|-
+en|2026-12-22 10:00|weekly review|weekly review|-|-|-|-
+en|2026-12-22 10:00|meet on the 3rd floor|meet on the 3rd floor|-|-|-|-
+en|2026-12-22 10:00|buy sun cream|buy sun cream|-|-|-|-
+en|2026-12-22 10:00|march 3 miles|march 3 miles|-|-|-|-
+en|2026-12-22 10:00|call Ann at 3|call Ann|2026-12-22|15:00|-|-
+en|2026-12-22 10:00|look at 5 houses|look at 5 houses|-|-|-|-
+en|2026-12-22 10:00|office Monday to Friday 9am|office|2026-12-23|09:00|weekdays|-
+en|2026-12-22 10:00|run 3 times a week|run|-|-|-|3
+en|2026-12-22 10:00|plan a Monday meeting|plan a meeting|2026-12-28|-|-|-
+en|2026-12-22 10:00|trip from Jan 3 to Jan 7|trip from Jan 3 to Jan 7|2027-01-03|-|-|-
+fr|2026-12-22 10:00|rendre visite à papi ce dimanche|rendre visite à papi|2026-12-27|-|-|-
+fr|2026-12-22 10:00|passer l'aspirateur une fois par semaine|passer l'aspirateur|?|-|chaque mardi|-
+fr|2026-12-22 10:00|prendre le train de 7h42 demain|prendre le train de 7h42|2026-12-23|-|-|-
+fr|2026-12-22 10:00|relancer Marc s'il n'a pas répondu vendredi|relancer Marc s'il n'a pas répondu|2026-12-25|-|-|-
+fr|2026-12-22 10:00|livrer le colis au 12 rue des Lilas|livrer le colis au 12 rue des Lilas|-|-|-|-
+fr|2026-12-22 10:00|appeler le 06 12 34 56 78|appeler le 06 12 34 56 78|-|-|-|-
+fr|2026-12-22 10:00|voir le film à 20h30 ce soir|voir le film|2026-12-22|20:30|-|-
+en|2026-12-22 10:00|read the Sunday Times|read the Sunday Times|-|-|-|-
+en|2026-12-22 10:00|back up photos once a week|back up photos|?|-|weekly|-
+en|2026-12-22 10:00|clean the 2nd bedroom|clean the 2nd bedroom|-|-|-|-
+en|2026-12-22 10:00|send invoice by end of month|send invoice|2026-12-31|-|-|-

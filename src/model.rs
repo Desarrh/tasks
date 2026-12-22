@@ -5,7 +5,6 @@ use crate::sound::Sound;
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use socle::tr;
-use std::path::Path;
 
 /// Liste par défaut « Tâches » : jamais supprimée.
 pub const DEFAULT_LIST: u64 = 1;
@@ -71,6 +70,9 @@ pub struct Task {
     pub spawned: Option<u64>,
     /// dernier jour où l'occurrence est entrée d'elle-même dans Ma journée
     pub repeat_day: Option<NaiveDate>,
+    /// occurrence reportée : son échéance et son rappel d'origine, d'où la série repart
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avant_report: Option<(NaiveDate, Option<NaiveDateTime>)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -194,20 +196,6 @@ impl Why {
     }
 }
 
-/// Fichier d'avant les récurrences (version 1) : copie intacte à côté, avant la première
-/// réécriture. Ne fait rien si le fichier est déjà en version 2, illisible ou déjà sauvegardé.
-pub fn backup_old(path: &Path) {
-    let Ok(bytes) = std::fs::read(path) else { return };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
-    if v.get("version").and_then(|x| x.as_u64()).unwrap_or(1) < DATA_VERSION as u64 {
-        let mut bak = path.as_os_str().to_owned();
-        bak.push(".v1.bak");
-        if !Path::new(&bak).exists() {
-            let _ = std::fs::write(&bak, &bytes);
-        }
-    }
-}
-
 pub fn week_start(d: NaiveDate) -> NaiveDate {
     d - Duration::days(d.weekday().num_days_from_monday() as i64)
 }
@@ -230,13 +218,35 @@ impl Task {
     pub fn steps_done(&self) -> usize {
         self.steps.iter().filter(|s| s.done).count()
     }
-    /// Occurrence neuve au jour `due` : rappel à la même heure, étapes décochées, compteur à zéro.
+    /// Échéance choisie à la main : une série repart de là.
+    pub fn dater(&mut self, due: Option<NaiveDate>) {
+        (self.due, self.avant_report) = (due, None);
+    }
+    /// Rappel choisi à la main.
+    pub fn rappeler(&mut self, r: Option<NaiveDateTime>) {
+        (self.remind, self.reminded, self.avant_report) = (r, false, None);
+    }
+    /// Avant un report : une série garde son échéance et son rappel d'origine.
+    fn retenir(&mut self) {
+        if self.repeat.is_some() && self.avant_report.is_none() {
+            self.avant_report = self.due.map(|d| (d, self.remind));
+        }
+    }
+    /// Échéance d'où compter l'occurrence suivante.
+    fn ancre(&self, today: NaiveDate) -> NaiveDate {
+        self.avant_report.map(|a| a.0).or(self.due).unwrap_or(today)
+    }
+    /// Occurrence neuve au jour `due` : rappel à la même heure et au même écart (« la veille à
+    /// 20 h »), étapes décochées, compteur à zéro.
     fn repartir(&mut self, due: NaiveDate) {
         self.done_at = None;
+        if let Some((d, r)) = self.avant_report.take() {
+            (self.due, self.remind) = (Some(d), r);
+        }
         // « masquée jusqu'à 3 jours avant » : le même écart pour chaque occurrence
         self.debut = self.debut.zip(self.due).map(|(b, d)| due - (d - b));
-        self.due = Some(due);
-        self.remind = self.remind.map(|r| due.and_time(r.time()));
+        let ancienne = self.due.replace(due);
+        self.remind = self.remind.map(|r| (due + (r.date() - ancienne.unwrap_or(r.date()))).and_time(r.time()));
         (self.reminded, self.my_day, self.repeat_day, self.spawned, self.period, self.count) = (false, None, None, None, None, 0);
         self.steps.iter_mut().for_each(|s| s.done = false);
     }
@@ -350,8 +360,10 @@ impl Data {
         t.debut = p.debut;
         t.remind = p.remind;
         t.important = p.important;
+        // « ce matin » dit l'après-midi : noté, mais il n'y a plus rien à faire sonner
+        t.reminded = p.remind.is_some_and(|r| r <= now);
         if let Some(k) = p.target {
-            t.target = k;
+            (t.target, t.reset) = (k, p.reset);
         }
         t.repeat = p.repeat;
         if t.repeat.is_some() && t.due == Some(now.date()) {
@@ -431,7 +443,7 @@ impl Data {
             return;
         };
         let due = t.due.or_else(|| r.first_from(today)).unwrap_or(today);
-        t.due = Some(due);
+        t.dater(Some(due));
         t.repeat = Some(r.pinned(due));
         if due == today {
             (t.my_day, t.repeat_day) = (Some(today), Some(today));
@@ -465,7 +477,7 @@ impl Data {
         let today = now.date();
         let Some(t) = self.get(id).filter(|t| t.spawned.is_none()) else { return };
         let Some(rule) = t.repeat.clone() else { return };
-        let Some(next) = rule.suivante(t.due.unwrap_or(today), today) else { return };
+        let Some(next) = rule.suivante(t.ancre(today), today) else { return };
         let mut n = t.clone();
         let new_id = self.fresh_id();
         n.id = new_id;
@@ -484,7 +496,7 @@ impl Data {
         let t = self.get_mut(id).filter(|t| !t.is_done())?;
         let due = t.due.unwrap_or(today);
         let r = t.repeat.as_ref()?;
-        let next = r.suivante(due, if r.apres { due.max(today) } else { today.pred_opt()? })?;
+        let next = if r.apres { r.suivante(due, due.max(today)) } else { r.next_after(t.ancre(today), due.max(today.pred_opt()?)) }?;
         t.repartir(next);
         t.touched = now;
         self.roll(today);
@@ -499,7 +511,7 @@ impl Data {
         if due >= jusqu {
             return Some(due);
         }
-        let next = if r.apres { Some(jusqu).filter(|j| r.until.is_none_or(|u| *j <= u)) } else { r.next_after(due, jusqu.pred_opt()?) }?;
+        let next = if r.apres { Some(jusqu).filter(|j| r.until.is_none_or(|u| *j <= u)) } else { r.next_after(t.ancre(due), jusqu.pred_opt()?) }?;
         t.repartir(next);
         t.touched = now;
         self.roll(now.date());
@@ -509,6 +521,7 @@ impl Data {
     /// Tâche en retard remise à aujourd'hui ; un rappel garde son heure et sonnera s'il est à venir.
     pub fn rattraper(&mut self, id: u64, today: NaiveDate, now: NaiveDateTime) {
         let Some(t) = self.get_mut(id) else { return };
+        t.retenir();
         if t.due.is_some() || t.remind.is_none() {
             t.due = Some(today);
         }
@@ -522,6 +535,7 @@ impl Data {
     /// que si elle serait dépassée. Sans heure, l'échéance change et le rappel garde son heure.
     pub fn reporter(&mut self, id: u64, d: NaiveDate, h: Option<NaiveTime>, now: NaiveDateTime) -> bool {
         let Some(t) = self.get_mut(id) else { return false };
+        t.retenir();
         if h.is_none() || t.due.is_some_and(|x| x < d) {
             t.due = Some(d);
         }
@@ -532,9 +546,24 @@ impl Data {
         true
     }
 
-    /// Changement de jour ou de semaine : les compteurs à remise à zéro repartent.
+    /// Ajoute une étape ; une tâche « une à une » terminée se rouvre, comme quand on la décoche.
+    pub fn ajouter_etape(&mut self, id: u64, titre: &str, now: NaiveDateTime) {
+        let Some(t) = self.get_mut(id) else { return };
+        t.steps.push(Step { title: titre.trim().to_string(), done: false });
+        t.touched = now;
+        if t.sequential && t.is_done() {
+            t.done_at = None;
+            self.sync_series(id, now);
+        }
+    }
+
+    /// Changement de jour ou de semaine : les compteurs à remise à zéro repartent, avec leur rappel.
     pub fn roll(&mut self, today: NaiveDate) {
         for t in &mut self.tasks {
+            // occurrence terminée d'une série : la suivante existe déjà, celle-ci reste faite
+            if t.repeat.is_some() && t.is_done() {
+                continue;
+            }
             let start = match t.reset {
                 Reset::Jamais => continue,
                 Reset::Jour => today,
@@ -544,6 +573,15 @@ impl Data {
                 if t.period.is_some() {
                     t.count = 0;
                     t.done_at = None;
+                    // au même moment de la nouvelle période ; une série, elle, a sa prochaine date
+                    let pas = if t.reset == Reset::Jour { 1 } else { 7 };
+                    let recule = |d: NaiveDate| Duration::days(((start - d).num_days() + pas - 1).max(0) / pas * pas);
+                    if t.repeat.is_none() {
+                        t.due = t.due.map(|d| d + recule(d));
+                        if let Some(r) = t.remind.filter(|r| r.date() < start) {
+                            (t.remind, t.reminded) = (Some(r + recule(r.date())), false);
+                        }
+                    }
                 }
                 t.period = Some(start);
             }
@@ -908,25 +946,108 @@ mod tests {
         assert!(d.get(id).is_none() && d.get(next).is_some());
     }
 
+    fn serie(regle: &str, due: NaiveDate, rappel: Option<NaiveDateTime>, now: NaiveDateTime) -> (Data, u64) {
+        let mut d = Data::default();
+        let id = d.add_text(&format!("x {regle}"), DEFAULT_LIST, now).unwrap();
+        let t = d.get_mut(id).unwrap();
+        t.dater(Some(due));
+        t.rappeler(rappel);
+        (d, id)
+    }
+    fn ouverte(d: &Data) -> &Task {
+        let v: Vec<&Task> = d.tasks.iter().filter(|t| !t.is_done()).collect();
+        assert_eq!(v.len(), 1, "une seule occurrence ouverte");
+        v[0]
+    }
+
+    /// D8 : la série gardait l'heure et le jour du report.
     #[test]
-    fn anciens_fichiers_sans_perte() {
-        let dir = std::env::temp_dir().join(format!("tasks-v1-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("taches.json");
-        let v1 = r#"{"version":1,"next_id":5,"lists":[{"id":1,"name":"Tâches","icon":"maison"}],"tasks":[{"id":3,"list":1,"title":"pain","target":4,"count":2,"reset":"Jour","important":true,"due":"2026-11-30"}],"free_spent":42}"#;
-        std::fs::write(&p, v1).unwrap();
-        backup_old(&p);
-        let bak = dir.join("taches.json.v1.bak");
-        assert_eq!(std::fs::read_to_string(&bak).unwrap(), v1, "copie intacte");
-        let d: Data = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        let t = d.get(3).unwrap();
-        assert_eq!((t.title.as_str(), t.target, t.count, t.reset, t.important), ("pain", 4, 2, Reset::Jour, true));
-        assert!(t.repeat.is_none() && d.free_spent == 42 && d.next_id == 5);
-        // réécrit en version 2 puis plus de copie : la sauvegarde d'origine reste
-        std::fs::write(&p, serde_json::to_vec(&Data::default()).unwrap()).unwrap();
-        backup_old(&p);
-        assert_eq!(std::fs::read_to_string(&bak).unwrap(), v1);
+    fn reporter_ne_decale_pas_la_serie() {
+        let j = |d: u32| at(d, 0).date();
+        let (mut d, id) = serie("tous les jours", j(25), Some(at(25, 9)), at(25, 8));
+        d.reporter(id, j(25), Some(at(25, 23).time()), at(25, 22));
+        d.reporter(id, j(26), Some(at(26, 1).time()), at(25, 23)); // deux fois : l'origine reste la première
+        d.toggle(id, at(26, 2));
+        assert_eq!((ouverte(&d).due, ouverte(&d).remind), (Some(j(27)), Some(at(27, 9))));
+        // « tous les 3 jours » reportée d'un jour : le rythme ne bouge pas
+        let (mut d, id) = serie("tous les 3 jours", j(24), None, at(24, 8));
+        d.reporter(id, j(25), None, at(24, 9));
+        d.toggle(id, at(25, 9));
+        assert_eq!((ouverte(&d).due, ouverte(&d).avant_report), (Some(j(27)), None));
+        // sautée après un report : après la date reportée
+        let (mut d, id) = serie("tous les jours", j(24), Some(at(24, 9)), at(24, 8));
+        d.reporter(id, j(26), Some(at(26, 15).time()), at(24, 9));
+        d.sauter(id, at(24, 10));
+        assert_eq!(d.get(id).map(|t| (t.due, t.remind)), Some((Some(j(27)), Some(at(27, 9)))));
+        // date choisie à la main : la série repart bien de là
+        let (mut d, id) = serie("tous les 3 jours", j(24), None, at(24, 8));
+        d.reporter(id, j(25), None, at(24, 9));
+        d.get_mut(id).unwrap().dater(Some(j(25)));
+        d.toggle(id, at(25, 9));
+        assert_eq!(ouverte(&d).due, Some(j(28)));
+        // une tâche simple ne retient rien
+        let id = d.add_task(DEFAULT_LIST, "y", at(24, 8));
+        d.reporter(id, j(25), None, at(24, 9));
+        assert!(d.get(id).unwrap().avant_report.is_none());
+    }
+
+    /// D9 : « la veille à 20 h » sonnait le jour même dès la deuxième fois.
+    #[test]
+    fn rappel_la_veille_garde_son_ecart() {
+        let j = |d: u32| at(d, 0).date();
+        let (mut d, id) = serie("tous les jours", j(25), Some(at(24, 20)), at(24, 8));
+        d.toggle(id, at(25, 9));
+        assert_eq!((ouverte(&d).due, ouverte(&d).remind), (Some(j(26)), Some(at(25, 20))));
+    }
+
+    /// D10 : une copie de plus chaque jour ; D11 : l'habitude ne sonnait que le premier jour.
+    #[test]
+    fn remise_a_zero_chaque_jour() {
+        let j = |d: u32| at(d, 0).date();
+        let (mut d, id) = serie("tous les jours", j(20), None, at(20, 8));
+        let t = d.get_mut(id).unwrap();
+        (t.target, t.reset) = (2, Reset::Jour);
+        for jour in 20..26 {
+            d.roll(j(jour));
+            let id = ouverte(&d).id;
+            d.toggle(id, at(jour, 9));
+            d.toggle(id, at(jour, 10));
+        }
+        d.roll(j(26));
+        assert_eq!((ouverte(&d).due, ouverte(&d).count), (Some(j(26)), 0));
+        // habitude sans répétition : elle sonne chaque jour, une fois
+        let mut d = Data::default();
+        let id = d.add_text("boire x8 par jour", DEFAULT_LIST, at(20, 7)).unwrap();
+        d.get_mut(id).unwrap().rappeler(Some(at(20, 8)));
+        d.roll(j(20));
+        for jour in 20..23 {
+            d.roll(j(jour));
+            assert!(d.due_reminders(at(jour, 7)).is_empty(), "{jour}");
+            assert_eq!(d.due_reminders(at(jour, 9)).len(), 1, "{jour}");
+            assert!(d.due_reminders(at(jour, 10)).is_empty(), "{jour}");
+        }
+        // chaque semaine : le même jour de la semaine
+        let mut d = Data::default();
+        let id = d.add_text("courir 3 fois par semaine", DEFAULT_LIST, at(18, 7)).unwrap();
+        assert_eq!(d.get(id).map(|t| (t.target, t.reset)), Some((3, Reset::Semaine)));
+        d.get_mut(id).unwrap().rappeler(Some(at(18, 18))); // un mercredi
+        d.roll(j(18));
+        assert_eq!(d.due_reminders(at(18, 19)).len(), 1);
+        d.roll(j(23)); // lundi suivant
+        assert_eq!(d.get(id).unwrap().remind, Some(at(25, 18)));
+    }
+
+    /// D27 : rouvrir une série en lui ajoutant une étape laissait deux exemplaires.
+    #[test]
+    fn etape_ajoutee_a_une_serie_terminee() {
+        let j = |d: u32| at(d, 0).date();
+        let (mut d, id) = serie("tous les jours", j(25), None, at(25, 8));
+        d.get_mut(id).unwrap().sequential = true;
+        d.ajouter_etape(id, "a", at(25, 8));
+        d.toggle_step(id, 0, at(25, 9));
+        assert!(d.get(id).unwrap().is_done() && d.tasks.len() == 2);
+        d.ajouter_etape(id, " b ", at(25, 10));
+        assert_eq!((ouverte(&d).id, ouverte(&d).steps.len(), d.tasks.len()), (id, 2, 1));
     }
 
     #[test]

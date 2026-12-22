@@ -103,11 +103,12 @@ fn bouton(ui: &mut Ui, r: Rect, id: Id, ic: Icon, col: Color32, p: &Colors, tip:
 /// « 14:00 » si le rappel tombe le jour affiché, sinon « 14/12 9:00 ».
 fn heure_rappel(r: NaiveDateTime, jour: Option<NaiveDate>) -> String {
     use chrono::Datelike;
+    let heure = nlp::heure(r.time());
     if Some(r.date()) == jour {
-        return r.format("%H:%M").to_string();
+        return heure;
     }
     let (a, b) = if nlp::english() { (r.month(), r.day()) } else { (r.day(), r.month()) };
-    format!("{a}/{b} {}", r.format("%H:%M"))
+    format!("{a}/{b} {heure}")
 }
 
 /// Bouton du panneau des rappels, à droite de `pos` (son milieu gauche).
@@ -187,6 +188,9 @@ impl App {
     pub fn frame(&mut self, root: &mut Ui) {
         let ctx = root.ctx().clone();
         self.hab.debut(&ctx);
+        if self.blocage.is_some() {
+            return self.blocage_ui(root);
+        }
         self.maj_debut(&ctx);
         COINS.store((f32::from(self.hab.arrondi()) / f32::from(theme::identite::TACHES.perso.arrondi)).to_bits(), std::sync::atomic::Ordering::Relaxed);
         let k = self.k();
@@ -204,6 +208,9 @@ impl App {
             && self.data.get(t).is_none() {
                 self.sel = None;
             }
+        if self.step_for.is_some() && self.step_for != self.sel {
+            self.poser_etape();
+        }
         let cmds = self.commands();
         self.palette.handle_shortcut(&ctx);
         if let Some(id) = self.palette.show(&ctx, &self.pal, &cmds) {
@@ -289,6 +296,53 @@ impl App {
             self.touch();
         }
         self.noter();
+    }
+
+    /// Le fichier de tâches n'a pas pu être lu : à la place de tout le reste, de quoi repartir.
+    fn blocage_ui(&mut self, root: &mut Ui) {
+        self.pal = *self.hab.palette();
+        let p = self.pal;
+        let today = self.today;
+        let Some(b) = &self.blocage else { return };
+        let mut choix: Option<Option<PathBuf>> = None;
+        let mut dossier = false;
+        self.hab.marquer(root.ctx(), root.ctx().content_rect(), 0.0);
+        egui::CentralPanel::default().frame(Frame::NONE.fill(p.bg).inner_margin(Margin::same(20))).show(root, |ui| {
+            let haut = ui.available_height();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    let bouton = |ui: &mut Ui, s: &str, plein: bool| {
+                        let t = RichText::new(s).font(if plein { fb(13.5) } else { f(13.5) }).color(if plein { p.on_accent } else { p.text });
+                        ui.add(egui::Button::new(t).fill(if plein { p.accent } else { p.soft }).min_size(vec2(0.0, 32.0)).wrap()).clicked()
+                    };
+                    ui.add_space((haut * 0.22).min(150.0));
+                    ui.label(RichText::new(if b.abime { tr!("Fichier de tâches illisible") } else { tr!("Fichier de tâches occupé") }).font(fd(22.0)).color(p.text));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(if b.abime { tr!("Il est gardé tel quel.") } else { tr!("Un autre programme le tient. Nouvel essai chaque seconde.") }).color(p.muted));
+                    ui.add_space(16.0);
+                    for (i, s) in b.sauvegardes.iter().take(3).enumerate() {
+                        let jour = if s.jour == today { tr!("aujourd'hui").to_string() } else { long_date(s.jour) };
+                        if bouton(ui, &tr!("Reprendre {jour} : {n} tâche|Reprendre {jour} : {n} tâches", jour = jour, n = s.taches), i == 0) {
+                            choix = Some(Some(s.path.clone()));
+                        }
+                    }
+                    if b.abime && bouton(ui, tr!("Repartir d'une liste vide"), false) {
+                        choix = Some(None);
+                    }
+                    if bouton(ui, tr!("Ouvrir le dossier"), false) {
+                        dossier = true;
+                    }
+                    ui.add_space(12.0);
+                    self.toasts.ui(ui, &p);
+                });
+            });
+        });
+        if dossier {
+            montrer_dossier(&self.path, true);
+        }
+        if let Some(par) = choix {
+            self.debloquer(par.as_deref());
+        }
     }
 
     /// Panneau de droite : suggestions ou détail de la tâche choisie.
@@ -647,7 +701,7 @@ impl App {
         let l = (mx1 - mx0) / k;
         let c_titre = mx0 + 34.0 * k;
         let c_rap = (l >= 560.0).then_some(mx1 - 34.0 * k);
-        let c_ech = (l >= 440.0).then_some(mx1 - if c_rap.is_some() { 196.0 } else { 132.0 } * k);
+        let c_ech = (l >= 440.0).then_some(mx1 - if c_rap.is_some() { if nlp::english() { 214.0 } else { 196.0 } } else { 132.0 } * k);
         let c_liste = (l >= 680.0 && !matches!(self.view, View::List(_))).then_some(mx1 - 330.0 * k);
         if c_ech.is_some() {
             y += 26.0;
@@ -672,7 +726,7 @@ impl App {
         let table = Rect::from_min_max(pos2(mx0 - 8.0, y + 1.0), pos2(mx1 + 8.0, main.bottom()));
         let mut cu = ui.new_child(UiBuilder::new().max_rect(table));
         let geo = Cols { mx0, mx1, c_titre, c_liste, c_ech, c_rap };
-        egui::ScrollArea::vertical().id_salt(("table", format!("{:?}", self.view))).auto_shrink([false, false]).show(&mut cu, |ui| {
+        egui::ScrollArea::vertical().id_salt(("table", format!("{:?}", self.view))).auto_shrink([false, false]).animated(false).show(&mut cu, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if act.is_empty() && done.is_empty() && self.view == View::Search && !self.query.trim().is_empty() {
                 ui.add_space(30.0);
@@ -844,7 +898,12 @@ impl App {
                     self.toasts.ok(tr!("Ajoutée : {t}", t = self.data.get(id).map_or("", |t| t.title.as_str())));
                     self.saisie_ouverte = false;
                 }
-                Some(_) => {}
+                // partie dans une autre liste : dire où
+                Some(id) => {
+                    if let Some(t) = self.data.get(id).filter(|t| !self.de_la_vue(t, vue)) {
+                        self.toasts.ok(tr!("Ajoutée à {l}", l = self.data.list_name(t.list)));
+                    }
+                }
                 None => self.new_text = text,
             }
         }
@@ -868,7 +927,6 @@ impl App {
 
     /// Rappels en attente, chacun avec ses actions. Rend la hauteur du contenu.
     pub fn rappels_ui(&mut self, ui: &mut Ui) -> f32 {
-        const MONTRES: usize = 5;
         let p = self.pal_petite();
         let n = now();
         let r = ui.max_rect();
@@ -880,9 +938,7 @@ impl App {
         let tete = if absence.is_some() { tr!("Pomodoro") } else if ids.len() > 1 { tr!("Rappels") } else { tr!("Rappel") };
         texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tete.to_uppercase(), fb(11.0), p.accent);
         if bouton(ui, Rect::from_center_size(pos2(x1 - 6.0, y), vec2(24.0, 24.0)), Id::unique("rappels-fermer"), Icon::Close, p.muted, &p, tr!("Fermer")).clicked() {
-            self.absence = None; // le minuteur reste en pause
-            self.data.rappels.clear();
-            self.touch();
+            self.fermer_rappels();
         }
         y += 16.0 * k;
         if let Some(min) = absence {
@@ -902,11 +958,11 @@ impl App {
                 trait_h(ui, x0, x1, y, p.soft);
             }
         }
-        for id in ids.iter().take(MONTRES) {
+        for id in ids.iter().take(RAPPELS_MONTRES) {
             let Some(t) = self.data.get(*id).cloned() else { continue };
             let Some(prevu) = t.remind else { continue };
             // l'heure prévue, sans « il y a » : rien à redessiner avec le temps qui passe
-            let quand = if prevu.date() == n.date() { prevu.format(if nlp::english() { "%-I:%M %p" } else { "%H:%M" }).to_string() } else { nlp::describe(prevu.date(), Some(prevu.time()), n.date()) };
+            let quand = if prevu.date() == n.date() { nlp::heure(prevu.time()) } else { nlp::describe(prevu.date(), Some(prevu.time()), n.date()) };
             y += 16.0 * k;
             let tr_ = texte_max(ui, pos2(x0, y), Align2::LEFT_CENTER, &t.title, fb(14.5), p.text, x1 - x0 - 110.0 * k);
             let resp = ui.interact(tr_.expand(3.0), Id::unique(("rappel-titre", id)), Sense::click());
@@ -934,9 +990,9 @@ impl App {
                 trait_h(ui, x0, x1, y, p.soft);
             }
         }
-        if ids.len() > MONTRES {
+        if ids.len() > RAPPELS_MONTRES {
             y += 14.0 * k;
-            texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("+ {n} autre|+ {n} autres", n = ids.len() - MONTRES), f(12.0), p.muted);
+            texte(ui, pos2(x0, y), Align2::LEFT_CENTER, &tr!("+ {n} autre|+ {n} autres", n = ids.len() - RAPPELS_MONTRES), f(12.0), p.muted);
             y += 12.0 * k;
         }
         y - r.top() + 2.0
@@ -1069,6 +1125,9 @@ impl App {
         let sous = g.c_ech.is_none() && (date.is_some() || !dessous.is_empty());
         let (row, r) = ui.allocate_exact_size(vec2(ui.available_width(), self.ligne() + if sous { 14.0 * k } else { 0.0 }), Sense::click_and_drag());
         let sel = self.sel == Some(id);
+        if sel && std::mem::take(&mut self.vers_sel) {
+            ui.scroll_to_rect(row, None);
+        }
         let drop_here = matches!(self.view, View::List(_)) && r.dnd_hover_payload::<DragTask>().is_some_and(|d| d.0 != id);
         if sel {
             ui.painter().rect_filled(row, cr(4.0), p.sel_bg);
@@ -1110,11 +1169,11 @@ impl App {
             acts.push(Act::Star(id));
         }
         // rappel, échéance, liste
+        let mut fin = g.mx1 - 24.0;
         if let (Some(x), Some(h)) = (g.c_rap, &rappel) {
-            texte(ui, pos2(x, cy), Align2::RIGHT_CENTER, h, f(14.0), p.text);
+            fin = texte(ui, pos2(x, cy), Align2::RIGHT_CENTER, h, f(14.0), p.text).left() - 8.0;
         }
         if let (Some(x), Some((d, col))) = (g.c_ech, &date) {
-            let fin = g.c_rap.map_or(g.mx1 - 24.0, |r| r - 48.0 * k);
             texte_max(ui, pos2(x, cy), Align2::LEFT_CENTER, d, f(14.0), *col, fin - x);
         }
         let mut right = g.c_ech.unwrap_or(g.mx1 - 10.0) - 14.0;
@@ -1205,7 +1264,7 @@ impl App {
                 acts.push(Act::Star(id));
                 ui.close();
             }
-            if ui.button(if self.pomo.as_ref().is_some_and(|x| x.task == Some(id)) { tr!("Arrêter le pomodoro") } else { tr!("Démarrer un pomodoro") }).clicked() {
+            if self.pomo.as_ref().is_some_and(|x| x.task == Some(id)) && ui.button(tr!("Arrêter le pomodoro")).clicked() {
                 acts.push(Act::Pomo(id));
                 ui.close();
             }
@@ -1365,7 +1424,6 @@ impl App {
             self.debut_edited = false;
             self.pause_text.clear();
             self.remind_text = t.remind.map(|r| nlp::describe(r.date(), Some(r.time()), today)).unwrap_or_default();
-            self.step_text.clear();
             self.all_steps = false;
             (self.due_edited, self.remind_edited, self.repeat_edited) = (false, false, false);
             let anchor = t.due.unwrap_or(today);
@@ -1465,6 +1523,8 @@ impl App {
             }
             ui.add_space(12.0);
             changed |= self.detail_etapes(ui, ix, id, acts, dx0, dx1);
+            // une étape ajoutée à une série terminée retire l'occurrence suivante
+            let Some(ix) = self.data.tasks.iter().position(|t| t.id == id) else { return };
             changed |= self.detail_proprietes(ui, ix, id, acts, n, dx0, dx1);
             // note
             ui.add_space(20.0);
@@ -1478,7 +1538,9 @@ impl App {
             ui.allocate_space(vec2(w, resp.rect.height() + 12.0));
         });
         if changed {
-            self.data.tasks[ix].touched = n;
+            if let Some(t) = self.data.get_mut(id) {
+                t.touched = n;
+            }
             self.touch();
         }
     }
@@ -1576,19 +1638,27 @@ impl App {
             texte(ui, pos2(te.left(), te.center().y), Align2::LEFT_CENTER, tr!("Ajouter"), f(12.5), p.accent);
         }
         let r = ui.place(te, egui::TextEdit::singleline(&mut self.step_text).font(f(12.5)).frame(Frame::NONE).margin(Margin::ZERO).id(sid));
+        if r.changed() {
+            self.step_for = Some(id);
+        }
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.step_text.trim().is_empty() {
-            let title = std::mem::take(&mut self.step_text).trim().to_string();
-            self.data.tasks[ix].steps.push(Step { title, done: false });
-            if self.data.tasks[ix].sequential {
-                self.data.tasks[ix].done_at = None;
-            }
-            changed = true;
+            self.poser_etape();
             r.request_focus();
+        } else if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            (self.step_for, self.step_text) = (None, String::new());
         }
         ui.add_space(10.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
         trait_h(ui, dx0, dx1, r.top(), p.border);
         changed
+    }
+
+    /// Le champ demandé par la ligne « + » (ou Ctrl+T) prend le clavier.
+    fn donner_focus(&mut self, c: Champ, resp: &egui::Response) {
+        if self.focus_champ == Some(c) {
+            resp.request_focus();
+            self.focus_champ = None;
+        }
     }
 
     /// Propriétés en tableau clé / valeur : échéance, rappel, Ma journée, compteur, pomodoro.
@@ -1606,272 +1676,323 @@ impl App {
             r
         };
 
-        // échéance : saisie naturelle, choix rapides dans le menu à droite
-        let r = ligne(ui, tr!("Échéance"));
-        let cy = r.top() + 22.0;
-        let due_id = Id::unique("d-echeance");
-        let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
-        let late = self.data.tasks[ix].due.is_some_and(|d| d < today);
-        let resp = ui.place(te, egui::TextEdit::singleline(&mut self.due_text).id(due_id).font(fb(13.0)).text_color(if late { p.accent } else { p.text }).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("aucune")).color(p.muted)));
+        // seulement ce qui est rempli, ou qu'on vient de demander par la ligne « + »
+        if self.champs.0 != id {
+            self.champs = (id, 0);
+        }
         if self.focus_due {
-            resp.request_focus();
+            self.champs.1 |= Champ::Echeance as u8;
+            self.focus_champ = Some(Champ::Echeance);
             self.focus_due = false;
         }
-        self.due_edited |= resp.changed();
-        if resp.has_focus() && !self.due_text.trim().is_empty() {
-            let msg = match nlp::parse_when(&self.due_text, n) {
-                Some((d, _)) => format!("→ {}", nlp::describe(d, None, today)),
-                None => tr!("pas compris").into(),
-            };
-            texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
-        }
-        // « lun. 7 déc. » relu tel quel donnerait l'an prochain : sans frappe, on ne relit pas
-        if resp.lost_focus() && std::mem::take(&mut self.due_edited) {
-            let t = &mut self.data.tasks[ix];
-            if self.due_text.trim().is_empty() {
-                t.due = None;
-            } else if let Some((d, _)) = nlp::parse_when(&self.due_text, n) {
-                t.due = Some(d);
-            }
-            self.due_text = t.due.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
-            changed = true;
-        }
-        let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
-        let m = bouton(ui, mr, Id::unique("d-echeance-menu"), Icon::ChevronDown, p.muted, &p, &socle::i18n::keys("Ctrl+T"));
-        egui::Popup::menu(&m).show(|ui| {
-            let quick = [(tr!("Aujourd'hui"), Some(today)), (tr!("Demain"), Some(today + CDur::days(1))), (tr!("Semaine pro."), Some(week_start(today) + CDur::days(7))), (tr!("Aucune"), None)];
-            for (label, d) in quick {
-                if ui.button(label).clicked() {
-                    self.data.tasks[ix].due = d;
-                    self.due_text = d.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
-                    changed = true;
-                }
-            }
-        });
-
-        // date de début : la tâche reste masquée jusque-là
-        let r = ligne(ui, tr!("Début"));
-        let cy = r.top() + 22.0;
-        let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
-        let resp = ui.place(te, egui::TextEdit::singleline(&mut self.debut_text).id(Id::unique("d-debut")).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("aucun")).color(p.muted)));
-        self.debut_edited |= resp.changed();
-        if resp.has_focus() && !self.debut_text.trim().is_empty() {
-            let msg = match nlp::parse_when(&self.debut_text, n) {
-                Some((d, _)) => format!("→ {}", tr!("dès {d}", d = nlp::describe(d, None, today))),
-                None => tr!("pas compris").into(),
-            };
-            texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
-        }
-        if resp.lost_focus() && std::mem::take(&mut self.debut_edited) {
-            let t = &mut self.data.tasks[ix];
-            if self.debut_text.trim().is_empty() {
-                t.debut = None;
-            } else if let Some((d, _)) = nlp::parse_when(&self.debut_text, n) {
-                t.debut = Some(d);
-            }
-            self.debut_text = t.debut.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
-            changed = true;
-        }
-        let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
-        let m = bouton(ui, mr, Id::unique("d-debut-menu"), Icon::ChevronDown, p.muted, &p, tr!("Masquer jusqu'au…"));
-        egui::Popup::menu(&m).show(|ui| {
-            let due = self.data.tasks[ix].due;
-            let mut quick = vec![(tr!("Demain"), Some(today + CDur::days(1))), (tr!("Semaine pro."), Some(week_start(today) + CDur::days(7)))];
-            if let Some(d) = due.filter(|d| *d > today) {
-                quick.push((tr!("Jour de l'échéance"), Some(d)));
-            }
-            quick.push((tr!("Aucun"), None));
-            for (label, d) in quick {
-                if ui.button(label).clicked() {
-                    self.data.tasks[ix].debut = d;
-                    self.debut_text = d.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
-                    changed = true;
-                }
-            }
-        });
-
-        // rappel
-        let r = ligne(ui, tr!("Rappel"));
-        let cy = r.top() + 22.0;
-        let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
-        let resp = ui.place(te, egui::TextEdit::singleline(&mut self.remind_text).id(Id::unique("d-rappel")).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("aucun")).color(p.muted)));
-        self.remind_edited |= resp.changed();
-        if resp.has_focus() && !self.remind_text.trim().is_empty() {
-            let msg = match nlp::parse_when(&self.remind_text, n) {
-                Some((d, t)) => format!("→ {}", nlp::describe(d, Some(t.unwrap_or(nine())), today)),
-                None => tr!("pas compris").into(),
-            };
-            texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
-        }
-        if resp.lost_focus() && std::mem::take(&mut self.remind_edited) {
-            let t = &mut self.data.tasks[ix];
-            if self.remind_text.trim().is_empty() {
-                t.remind = None;
-            } else if let Some((d, tm)) = nlp::parse_when(&self.remind_text, n) {
-                t.remind = Some(d.and_time(tm.unwrap_or(nine())));
-                t.reminded = false;
-            }
-            self.remind_text = t.remind.map(|r| nlp::describe(r.date(), Some(r.time()), today)).unwrap_or_default();
-            changed = true;
-        }
-        let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
-        let m = bouton(ui, mr, Id::unique("d-rappel-menu"), Icon::ChevronDown, p.muted, &p, tr!("Rappel"));
-        egui::Popup::menu(&m).show(|ui| {
-            let in1h = n + CDur::hours(1);
-            let soir = today.and_hms_opt(19, 0, 0).unwrap_or(n);
-            let mut quick = vec![(tr!("Dans 1 h"), Some(in1h.with_second(0).unwrap_or(in1h)))];
-            if soir > n {
-                quick.push((tr!("Ce soir"), Some(soir)));
-            }
-            quick.push((tr!("Demain 9h"), Some((today + CDur::days(1)).and_time(nine()))));
-            quick.push((tr!("Aucun"), None));
-            for (label, r) in quick {
-                if ui.button(label).clicked() {
-                    let t = &mut self.data.tasks[ix];
-                    t.remind = r;
-                    t.reminded = false;
-                    self.remind_text = r.map(|r| nlp::describe(r.date(), Some(r.time()), today)).unwrap_or_default();
-                    changed = true;
-                }
-            }
-        });
-
-        // répéter : saisie naturelle, préréglages et réglage fin dans le menu
-        let r = ligne(ui, tr!("Répéter"));
-        let cy = r.top() + 22.0;
-        let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
-        let resp = ui.place(te, egui::TextEdit::singleline(&mut self.repeat_text).id(Id::unique("d-repeter")).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("jamais")).color(p.muted)));
-        self.repeat_edited |= resp.changed();
-        let typed = || nlp::parse(&self.repeat_text, n);
-        if resp.has_focus() && !self.repeat_text.trim().is_empty() {
-            let msg = match typed().repeat {
-                Some(r) => format!("→ {}", r.describe(typed().due.unwrap_or(today))),
-                None => tr!("pas compris").into(),
-            };
-            texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
-        }
-        // sans frappe, on ne relit pas le texte affiché
-        if resp.lost_focus() && std::mem::take(&mut self.repeat_edited) {
-            if self.repeat_text.trim().is_empty() {
-                self.data.set_repeat(id, None, today);
-            } else if let Some(r) = typed().repeat {
-                self.data.set_repeat(id, Some(r), today);
-            }
+        let ouverts = self.champs.1;
+        let remplis = {
             let t = &self.data.tasks[ix];
-            self.repeat_text = t.repeat.as_ref().map(|r| r.describe(t.due.unwrap_or(today))).unwrap_or_default();
-            self.due_text = t.due.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
-            changed = true;
-        }
-        let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
-        let m = bouton(ui, mr, Id::unique("d-repeter-menu"), Icon::ChevronDown, p.muted, &p, tr!("Répéter"));
-        if std::mem::take(&mut self.essai_menu) {
-            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&m));
-        }
-        egui::Popup::menu(&m).show(|ui| {
-            if self.repeat_menu(ui, ix, today, n) {
-                changed = true;
-            }
-        });
+            let v = [(Champ::Echeance, t.due.is_some()), (Champ::Debut, t.debut.is_some()), (Champ::Rappel, t.remind.is_some()), (Champ::Repeter, t.repeat.is_some()), (Champ::MaJournee, t.in_my_day(today)), (Champ::Compteur, t.target > 0)];
+            v.into_iter().filter(|x| x.1).fold(0, |m, x| m | x.0 as u8)
+        };
+        let voir = |c: Champ| (ouverts | remplis) & c as u8 != 0;
 
-        // Ma journée
-        let r = ligne(ui, tr!("Ma journée"));
-        let cy = r.top() + 22.0;
-        let mine = self.data.tasks[ix].in_my_day(today);
-        let vr = texte(ui, pos2(vx, cy), Align2::LEFT_CENTER, if mine { tr!("oui") } else { tr!("non") }, f(13.0), p.text);
-        let resp = ui.interact(Rect::from_min_max(pos2(vx - 4.0, cy - 11.0), pos2(vr.right().max(vx + 60.0), cy + 11.0)), Id::unique("d-majournee"), Sense::click());
-        if resp.hovered() {
-            trait_h(ui, vr.left(), vr.right(), vr.bottom(), p.text);
-        }
-        if resp.on_hover_text("Ctrl+D").clicked() {
-            acts.push(Act::MyDay(id));
-        }
-
-        // compteur (habitude)
-        let r = ligne(ui, tr!("Compteur"));
-        let cy = r.top() + 22.0;
-        {
-            let t = &mut self.data.tasks[ix];
-            let zone = Rect::from_min_max(pos2(vx, cy - 11.0), pos2(dx1 - 26.0, cy + 11.0));
-            let target_avant = t.target;
-            {
-                let ui = &mut ui.new_child(UiBuilder::new().max_rect(zone).layout(Layout::left_to_right(Align::Center)));
-                {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    // valeur à plat comme les autres lignes ; le cadre n'apparaît qu'au survol
-                    ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-                    if t.target > 0 {
-                        ui.label(RichText::new(format!("{}/", t.count)).font(f(13.0)).color(p.accent));
-                    }
-                    let aucun = tr!("aucun").to_string();
-                    ui.add(egui::DragValue::new(&mut t.target).range(0..=999).speed(0.1).custom_formatter(move |v, _| if v < 0.5 { aucun.clone() } else { format!("{v:.0}") }));
-                    if t.target > 0 {
-                        let per = match t.reset {
-                            Reset::Jamais => "",
-                            Reset::Jour => tr!("chaque jour"),
-                            Reset::Semaine => tr!("chaque semaine"),
-                        };
-                        ui.label(RichText::new(per).font(f(12.5)).color(p.muted));
-                    }
-                }
+        // échéance : saisie naturelle, choix rapides dans le menu à droite
+        if voir(Champ::Echeance) {
+            let r = ligne(ui, tr!("Échéance"));
+            let cy = r.top() + 22.0;
+            let due_id = Id::unique("d-echeance");
+            let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
+            let late = self.data.tasks[ix].due.is_some_and(|d| d < today);
+            let resp = ui.place(te, egui::TextEdit::singleline(&mut self.due_text).id(due_id).font(fb(13.0)).text_color(if late { p.accent } else { p.text }).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("aucune")).color(p.muted)));
+            self.donner_focus(Champ::Echeance, &resp);
+            self.due_edited |= resp.changed();
+            if resp.has_focus() && !self.due_text.trim().is_empty() {
+                let msg = match nlp::parse_when(&self.due_text, n) {
+                    Some((d, _)) => format!("→ {}", nlp::describe(d, None, today)),
+                    None => tr!("pas compris").into(),
+                };
+                texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
             }
-            if t.target != target_avant {
-                t.count = t.count.min(t.target);
-                if t.target > 0 && t.count < t.target && t.done_at.is_some() {
-                    t.done_at = None;
-                }
-                changed = true;
-            }
-        }
-        if self.data.tasks[ix].target > 0 {
-            let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
-            let m = bouton(ui, mr, Id::unique("d-compteur-menu"), Icon::ChevronDown, p.muted, &p, tr!("Compteur"));
-            egui::Popup::menu(&m).show(|ui| {
-                if ui.button("+1").clicked() {
-                    acts.push(Act::Toggle(id));
-                }
-                if ui.button("−1").clicked() {
-                    acts.push(Act::Back(id));
-                }
-                if ui.button(tr!("Zéro")).clicked() {
-                    let t = &mut self.data.tasks[ix];
-                    t.count = 0;
-                    t.done_at = None;
-                    changed = true;
-                }
-                ui.separator();
+            // « lun. 7 déc. » relu tel quel donnerait l'an prochain : sans frappe, on ne relit pas
+            if resp.lost_focus() && std::mem::take(&mut self.due_edited) {
                 let t = &mut self.data.tasks[ix];
-                for (k, label) in [(Reset::Jamais, tr!("Jamais")), (Reset::Jour, tr!("Chaque jour")), (Reset::Semaine, tr!("Chaque semaine"))] {
-                    if ui.selectable_label(t.reset == k, label).clicked() && t.reset != k {
-                        t.reset = k;
-                        t.period = match k {
-                            Reset::Jamais => None,
-                            Reset::Jour => Some(today),
-                            Reset::Semaine => Some(week_start(today)),
-                        };
+                if self.due_text.trim().is_empty() {
+                    t.dater(None);
+                } else if let Some((d, _)) = nlp::parse_when(&self.due_text, n) {
+                    t.dater(Some(d));
+                }
+                self.due_text = t.due.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
+                changed = true;
+            }
+            let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
+            let m = bouton(ui, mr, Id::unique("d-echeance-menu"), Icon::ChevronDown, p.muted, &p, &socle::i18n::keys("Ctrl+T"));
+            egui::Popup::menu(&m).show(|ui| {
+                let quick = [(tr!("Aujourd'hui"), Some(today)), (tr!("Demain"), Some(today + CDur::days(1))), (tr!("Semaine pro."), Some(week_start(today) + CDur::days(7))), (tr!("Aucune"), None)];
+                for (label, d) in quick {
+                    if ui.button(label).clicked() {
+                        self.data.tasks[ix].dater(d);
+                        self.due_text = d.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
                         changed = true;
                     }
                 }
             });
         }
 
-        // pomodoro
-        let r = ligne(ui, tr!("Pomodoro"));
-        let cy = r.top() + 22.0;
+        // date de début : la tâche reste masquée jusque-là
+        if voir(Champ::Debut) {
+            let r = ligne(ui, tr!("Début"));
+            let cy = r.top() + 22.0;
+            let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
+            let resp = ui.place(te, egui::TextEdit::singleline(&mut self.debut_text).id(Id::unique("d-debut")).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("aucun")).color(p.muted)));
+            self.donner_focus(Champ::Debut, &resp);
+            self.debut_edited |= resp.changed();
+            if resp.has_focus() && !self.debut_text.trim().is_empty() {
+                let msg = match nlp::parse_when(&self.debut_text, n) {
+                    Some((d, _)) => format!("→ {}", tr!("dès {d}", d = nlp::describe(d, None, today))),
+                    None => tr!("pas compris").into(),
+                };
+                texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
+            }
+            if resp.lost_focus() && std::mem::take(&mut self.debut_edited) {
+                let t = &mut self.data.tasks[ix];
+                if self.debut_text.trim().is_empty() {
+                    t.debut = None;
+                } else if let Some((d, _)) = nlp::parse_when(&self.debut_text, n) {
+                    t.debut = Some(d);
+                }
+                self.debut_text = t.debut.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
+                changed = true;
+            }
+            let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
+            let m = bouton(ui, mr, Id::unique("d-debut-menu"), Icon::ChevronDown, p.muted, &p, tr!("Masquer jusqu'au…"));
+            egui::Popup::menu(&m).show(|ui| {
+                let due = self.data.tasks[ix].due;
+                let mut quick = vec![(tr!("Demain"), Some(today + CDur::days(1))), (tr!("Semaine pro."), Some(week_start(today) + CDur::days(7)))];
+                if let Some(d) = due.filter(|d| *d > today) {
+                    quick.push((tr!("Jour de l'échéance"), Some(d)));
+                }
+                quick.push((tr!("Aucun"), None));
+                for (label, d) in quick {
+                    if ui.button(label).clicked() {
+                        self.data.tasks[ix].debut = d;
+                        self.debut_text = d.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
+                        changed = true;
+                    }
+                }
+            });
+        }
+
+        // rappel
+        if voir(Champ::Rappel) {
+            let r = ligne(ui, tr!("Rappel"));
+            let cy = r.top() + 22.0;
+            let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
+            let resp = ui.place(te, egui::TextEdit::singleline(&mut self.remind_text).id(Id::unique("d-rappel")).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("aucun")).color(p.muted)));
+            self.donner_focus(Champ::Rappel, &resp);
+            self.remind_edited |= resp.changed();
+            if resp.has_focus() && !self.remind_text.trim().is_empty() {
+                let msg = match nlp::parse_when(&self.remind_text, n) {
+                    Some((d, t)) => format!("→ {}", nlp::describe(d, Some(t.unwrap_or(nine())), today)),
+                    None => tr!("pas compris").into(),
+                };
+                texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
+            }
+            if resp.lost_focus() && std::mem::take(&mut self.remind_edited) {
+                let t = &mut self.data.tasks[ix];
+                if self.remind_text.trim().is_empty() {
+                    t.rappeler(None);
+                } else if let Some((d, tm)) = nlp::parse_when(&self.remind_text, n) {
+                    t.rappeler(Some(d.and_time(tm.unwrap_or(nine()))));
+                }
+                self.remind_text = t.remind.map(|r| nlp::describe(r.date(), Some(r.time()), today)).unwrap_or_default();
+                changed = true;
+            }
+            let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
+            let m = bouton(ui, mr, Id::unique("d-rappel-menu"), Icon::ChevronDown, p.muted, &p, tr!("Rappel"));
+            egui::Popup::menu(&m).show(|ui| {
+                let in1h = n + CDur::hours(1);
+                let soir = today.and_hms_opt(19, 0, 0).unwrap_or(n);
+                let mut quick = vec![(tr!("Dans 1 h"), Some(in1h.with_second(0).unwrap_or(in1h)))];
+                if soir > n {
+                    quick.push((tr!("Ce soir"), Some(soir)));
+                }
+                quick.push((tr!("Demain 9h"), Some((today + CDur::days(1)).and_time(nine()))));
+                quick.push((tr!("Aucun"), None));
+                for (label, r) in quick {
+                    if ui.button(label).clicked() {
+                        self.data.tasks[ix].rappeler(r);
+                        self.remind_text = r.map(|r| nlp::describe(r.date(), Some(r.time()), today)).unwrap_or_default();
+                        changed = true;
+                    }
+                }
+            });
+        }
+
+        // répéter : saisie naturelle, préréglages et réglage fin dans le menu
+        if voir(Champ::Repeter) {
+            let r = ligne(ui, tr!("Répéter"));
+            let cy = r.top() + 22.0;
+            let te = Rect::from_min_max(pos2(vx, cy - 9.0), pos2(dx1 - 26.0, cy + 9.0));
+            let resp = ui.place(te, egui::TextEdit::singleline(&mut self.repeat_text).id(Id::unique("d-repeter")).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("jamais")).color(p.muted)));
+            self.donner_focus(Champ::Repeter, &resp);
+            self.repeat_edited |= resp.changed();
+            let typed = || nlp::parse_champ(&self.repeat_text, n);
+            if resp.has_focus() && !self.repeat_text.trim().is_empty() {
+                let msg = match typed().repeat {
+                    Some(r) => format!("→ {}", r.describe(typed().due.unwrap_or(today))),
+                    None => tr!("pas compris").into(),
+                };
+                texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
+            }
+            // sans frappe, on ne relit pas le texte affiché
+            if resp.lost_focus() && std::mem::take(&mut self.repeat_edited) {
+                if self.repeat_text.trim().is_empty() {
+                    self.data.set_repeat(id, None, today);
+                } else if let Some(r) = typed().repeat {
+                    self.data.set_repeat(id, Some(r), today);
+                }
+                let t = &self.data.tasks[ix];
+                self.repeat_text = t.repeat.as_ref().map(|r| r.describe(t.due.unwrap_or(today))).unwrap_or_default();
+                self.due_text = t.due.map(|d| nlp::describe(d, None, today)).unwrap_or_default();
+                changed = true;
+            }
+            let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
+            let m = bouton(ui, mr, Id::unique("d-repeter-menu"), Icon::ChevronDown, p.muted, &p, tr!("Répéter"));
+            if std::mem::take(&mut self.essai_menu) {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&m));
+            }
+            egui::Popup::menu(&m).show(|ui| {
+                if self.repeat_menu(ui, ix, today, n) {
+                    changed = true;
+                }
+            });
+        }
+
+        // Ma journée
+        if voir(Champ::MaJournee) {
+            let r = ligne(ui, tr!("Ma journée"));
+            let cy = r.top() + 22.0;
+            let mine = self.data.tasks[ix].in_my_day(today);
+            let vr = texte(ui, pos2(vx, cy), Align2::LEFT_CENTER, if mine { tr!("oui") } else { tr!("non") }, f(13.0), p.text);
+            let resp = ui.interact(Rect::from_min_max(pos2(vx - 4.0, cy - 11.0), pos2(vr.right().max(vx + 60.0), cy + 11.0)), Id::unique("d-majournee"), Sense::click());
+            if resp.hovered() {
+                trait_h(ui, vr.left(), vr.right(), vr.bottom(), p.text);
+            }
+            if resp.on_hover_text("Ctrl+D").clicked() {
+                acts.push(Act::MyDay(id));
+            }
+        }
+
+        // compteur (habitude)
+        if voir(Champ::Compteur) {
+            let r = ligne(ui, tr!("Compteur"));
+            let cy = r.top() + 22.0;
+            {
+                let t = &mut self.data.tasks[ix];
+                let zone = Rect::from_min_max(pos2(vx, cy - 11.0), pos2(dx1 - 26.0, cy + 11.0));
+                let target_avant = t.target;
+                let vise = self.focus_champ.take_if(|c| *c == Champ::Compteur).is_some();
+                {
+                    let ui = &mut ui.new_child(UiBuilder::new().max_rect(zone).layout(Layout::left_to_right(Align::Center)));
+                    {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        // valeur à plat comme les autres lignes ; le cadre n'apparaît qu'au survol
+                        ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+                        if t.target > 0 {
+                            ui.label(RichText::new(format!("{}/", t.count)).font(f(13.0)).color(p.accent));
+                        }
+                        let aucun = tr!("aucun").to_string();
+                        let resp = ui.add(egui::DragValue::new(&mut t.target).range(0..=999).speed(0.1).custom_formatter(move |v, _| if v < 0.5 { aucun.clone() } else { format!("{v:.0}") }));
+                        if vise {
+                            resp.request_focus();
+                        }
+                        if t.target > 0 {
+                            let per = match t.reset {
+                                Reset::Jamais => "",
+                                Reset::Jour => tr!("chaque jour"),
+                                Reset::Semaine => tr!("chaque semaine"),
+                            };
+                            ui.label(RichText::new(per).font(f(12.5)).color(p.muted));
+                        }
+                    }
+                }
+                if t.target != target_avant {
+                    t.count = t.count.min(t.target);
+                    if t.target > 0 && t.count < t.target && t.done_at.is_some() {
+                        t.done_at = None;
+                    }
+                    changed = true;
+                }
+            }
+            if self.data.tasks[ix].target > 0 {
+                let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
+                let m = bouton(ui, mr, Id::unique("d-compteur-menu"), Icon::ChevronDown, p.muted, &p, tr!("Compteur"));
+                egui::Popup::menu(&m).show(|ui| {
+                    if ui.button("+1").clicked() {
+                        acts.push(Act::Toggle(id));
+                    }
+                    if ui.button("−1").clicked() {
+                        acts.push(Act::Back(id));
+                    }
+                    if ui.button(tr!("Zéro")).clicked() {
+                        let t = &mut self.data.tasks[ix];
+                        t.count = 0;
+                        t.done_at = None;
+                        changed = true;
+                    }
+                    ui.separator();
+                    let t = &mut self.data.tasks[ix];
+                    for (k, label) in [(Reset::Jamais, tr!("Jamais")), (Reset::Jour, tr!("Chaque jour")), (Reset::Semaine, tr!("Chaque semaine"))] {
+                        if ui.selectable_label(t.reset == k, label).clicked() && t.reset != k {
+                            t.reset = k;
+                            t.period = match k {
+                                Reset::Jamais => None,
+                                Reset::Jour => Some(today),
+                                Reset::Semaine => Some(week_start(today)),
+                            };
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        }
+
+        // pomodoro : jamais proposé, montré seulement s'il a servi ou s'il tourne pour cette tâche
         let running = self.pomo.as_ref().is_some_and(|x| x.task == Some(id));
         let spent = self.data.tasks[ix].spent;
-        let (v, col) = if running {
-            (self.pomo_label().unwrap_or_default(), p.accent)
-        } else if spent > 0 {
-            (tr!("{t}", t = fmt_spent(spent)), p.text)
-        } else {
-            (tr!("aucun").to_string(), p.muted)
-        };
-        texte_max(ui, pos2(vx, cy), Align2::LEFT_CENTER, &v, f(13.0), col, dx1 - vx - 30.0);
-        let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
-        let tip = format!("{}  Ctrl+P", if running { tr!("Arrêter le pomodoro") } else { tr!("Démarrer un pomodoro") });
-        if bouton(ui, mr, Id::unique("d-pomo"), if running { Icon::Stop } else { Icon::Play }, if running { p.accent } else { p.muted }, &p, &tip).clicked() {
-            acts.push(Act::Pomo(id));
+        if running || spent > 0 {
+            let r = ligne(ui, tr!("Pomodoro"));
+            let cy = r.top() + 22.0;
+            let (v, col) = if running { (self.pomo_label().unwrap_or_default(), p.accent) } else { (fmt_spent(spent), p.text) };
+            texte_max(ui, pos2(vx, cy), Align2::LEFT_CENTER, &v, f(13.0), col, dx1 - vx - 30.0);
+            if running {
+                let mr = Rect::from_center_size(pos2(dx1 - 8.0, cy), vec2(22.0, 22.0));
+                if bouton(ui, mr, Id::unique("d-pomo"), Icon::Stop, p.accent, &p, &format!("{}  Ctrl+P", tr!("Arrêter le pomodoro"))).clicked() {
+                    acts.push(Act::Pomo(id));
+                }
+            }
+        }
+
+        // une seule ligne pour tout ce qui n'est pas rempli
+        let manque: Vec<(Champ, &str)> = [(Champ::Echeance, tr!("Échéance")), (Champ::Rappel, tr!("Rappel")), (Champ::Repeter, tr!("Répéter")), (Champ::Debut, tr!("Début")), (Champ::MaJournee, tr!("Ma journée")), (Champ::Compteur, tr!("Compteur"))].into_iter().filter(|(c, _)| !voir(*c)).collect();
+        if !manque.is_empty() {
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let cy = r.top() + 20.0;
+            icone(ui, pos2(dx0 + 6.0, cy), 13.0, Icon::Plus, p.accent);
+            let noms = manque.iter().take(2).map(|m| m.1).collect::<Vec<_>>().join(", ");
+            let suite = if manque.len() > 2 { "…" } else { "" };
+            texte_max(ui, pos2(dx0 + 22.0, cy), Align2::LEFT_CENTER, &format!("{noms}{suite}"), f(12.5), if resp.hovered() { p.text } else { p.muted }, dx1 - dx0 - 22.0);
+            egui::Popup::menu(&resp).show(|ui| {
+                for (c, nom) in manque {
+                    if ui.button(nom).clicked() {
+                        if c == Champ::MaJournee {
+                            acts.push(Act::MyDay(id));
+                        } else {
+                            self.champs.1 |= c as u8;
+                            self.focus_champ = Some(c);
+                        }
+                    }
+                }
+            });
         }
         changed
     }

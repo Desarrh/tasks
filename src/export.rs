@@ -19,8 +19,9 @@ pub fn ecrire(path: &Path, json: &[u8], jour: NaiveDate) -> Result<(), String> {
     socle::paths::write_atomic(path, json)
 }
 
-fn est_sauvegarde(nom: &str) -> bool {
-    nom.strip_prefix("taches-").and_then(|n| n.strip_suffix(".json")).is_some_and(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())
+/// Jour d'une sauvegarde d'après son nom ; None pour un autre fichier.
+pub fn jour_de(nom: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(nom.strip_prefix("taches-")?.strip_suffix(".json")?, "%Y-%m-%d").ok()
 }
 
 fn sauvegarder(path: &Path, jour: NaiveDate) {
@@ -35,7 +36,7 @@ fn sauvegarder(path: &Path, jour: NaiveDate) {
         return;
     }
     let Ok(lu) = std::fs::read_dir(&dir) else { return };
-    let mut noms: Vec<String> = lu.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| est_sauvegarde(n)).collect();
+    let mut noms: Vec<String> = lu.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| jour_de(n).is_some()).collect();
     noms.sort();
     for n in noms.iter().rev().skip(SAUVEGARDES) {
         let _ = std::fs::remove_file(dir.join(n));

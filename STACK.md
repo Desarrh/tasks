@@ -1,6 +1,6 @@
-# Tâches — stack technique
+# Tasks — stack technique
 
-Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt public : https://github.com/Desarrh/taches.
+Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt public : https://github.com/Desarrh/tasks (nom d'origine : Tâches).
 
 ## 1. But et direction
 
@@ -13,8 +13,8 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 | Domaine | Choix |
 |---|---|
 | Langage | Rust, édition 2024 |
-| Interface | egui 0.37 + winit 0.30, rendu CPU (`softbuffer` + `hdrshot-egui-backend`), comme Mémoire et l'Explorateur |
-| Socle | `socle` v0.7.5 (feature `habillage` : thème Sombre / Clair / Comme Windows, fond d'image, verre réglable jusqu'à 0 %, flou du verre réglable jusqu'à net, verre invisible avec texte détouré (`contour_texte`), identité `TACHES` ; fenêtres posées par-dessus — Ctrl+K, aide, réglages — toujours opaques : `Palette::popup`) : `i18n` (français / anglais), `ui` (thème, icônes, palette Ctrl+K, aide F1, toasts, champ de recherche, modale), `fuzzy`, `keys`, `settings` (lecture tolérante), `paths::write_atomic`, `crash`, `instance`, `testmode` |
+| Interface | egui 0.37 + winit 0.30, rendu CPU (`softbuffer` + `egui_software_backend`), comme Mémoire et l'Explorateur |
+| Socle | `socle` v0.7.5 (feature `habillage` : thème Sombre / Clair / Comme Windows, fond d'image, verre réglable jusqu'à 0 %, flou du verre réglable jusqu'à net, jamais de contour ni de halo autour du texte, identité `TACHES` ; fenêtres posées par-dessus — Ctrl+K, aide, réglages — toujours opaques : `Palette::popup`) : `i18n` (français / anglais), `ui` (thème, icônes, palette Ctrl+K, aide F1, toasts, champ de recherche, modale), `fuzzy`, `keys`, `settings` (lecture tolérante), `paths::write_atomic`, `crash`, `instance`, `testmode` |
 | Dates | `chrono` (heure locale, sérialisation ISO) |
 | Sons | synthèse maison en WAV mémoire, `PlaySoundW` (`SND_MEMORY` + `SND_ASYNC`) |
 | Windows | `windows-sys` 0.61 : zone de notification (`Shell_NotifyIconW`, notifications `NIF_INFO`), registre `Run`, `PlaySoundW` |
@@ -27,8 +27,9 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 | `src/app.rs` | interface : barre latérale, liste, détail, suggestions, réglages, palette, clavier ; pomodoro ; enregistrement différé |
 | `src/model.rs` | données et règles sans interface : listes, tâches, compteurs, remise à zéro, Ma journée, suggestions, rappels, ordre |
 | `src/recur.rs` | tâches récurrentes : la règle (`Recur`, `Kind`), l'occurrence suivante (`next_after`, `first_from`), le texte (`describe`) ; dates seules, sans interface |
-| `src/nlp.rs` | saisie naturelle en français, et en anglais quand l'interface est en anglais (`parse`, `parse_when`, `describe`), sans regex |
+| `src/nlp.rs` | saisie naturelle en français, et en anglais quand l'interface est en anglais (`parse` pour un titre, strict ; `parse_champ` et `parse_when` pour un champ, souples), sans regex |
 | `lang/en.txt` | table anglaise (clé = texte français) |
+| `src/fichier.rs` | lecture du fichier de tâches : absent, occupé, abîmé ; copies de secours et retour à une sauvegarde |
 | `src/export.rs` | sauvegardes tournantes (`ecrire`, 14 jours) et export Markdown / CSV / texte |
 | `src/cli.rs` | ligne de commande sans fenêtre (§7) |
 | `src/historique.rs` | annuler / refaire à plusieurs niveaux, par comparaison d'états |
@@ -41,7 +42,9 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 
 **Flux** : le dessin collecte des `Act`, appliquées après l'image. `tick()` tourne même fenêtre cachée : rappels, phases du pomodoro, passage à minuit (Ma journée et compteurs), enregistrement. La boucle dort jusqu'au prochain évènement utile (rappel, minuit, seconde du pomodoro, écriture), sans sondage.
 
-**Données** : un seul fichier `%APPDATA%\Taches\taches.json` (`TACHES_DIR` pour les essais), écrit après 400 ms de calme (3 s au plus) sur un thread, en écriture atomique ; écriture immédiate à la fermeture. Fichier illisible → copié en `.bad`, on repart d'une liste vide.
+**Données** : un seul fichier `%APPDATA%\Tasks\taches.json` (`TACHES_DIR` pour les essais), écrit après 400 ms de calme (3 s au plus) sur un thread, en écriture atomique ; écriture immédiate à la fermeture et à l'arrêt de Windows (`WM_ENDSESSION`, qui attend la fin de l'écriture, 4 s au plus). Une écriture refusée est dite, puis réessayée toutes les 30 s.
+
+**Lecture (v0.13.0, `src/fichier.rs`)** : trois cas distincts. Absent : première utilisation. Occupé (verrouillé, dossier absent) : l'appli attend et réessaie, sans rien écrire. Abîmé : rien n'est écrit tant que l'utilisateur n'a pas choisi (une sauvegarde, ou une liste vide) ; le fichier d'origine est d'abord copié en `.AAAA-MM-JJ-HHMMSS.bad`. Une valeur inconnue (fichier d'une version plus récente) ne coûte qu'elle-même. En ligne de commande : erreur et code 2, jamais une liste vide.
 
 **Sauvegardes (v0.11.0)** : `export::ecrire` copie l'ancien contenu en `sauvegardes\taches-AAAA-MM-JJ.json` avant la première écriture du jour (fenêtre et ligne de commande), garde les 14 plus récentes, ignore un fichier abîmé.
 
@@ -49,9 +52,13 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 
 **Annulation** : `Historique` garde une copie des tâches ; après chaque action (`App::noter`, en fin d'image et au début de `tick`), les tâches qui diffèrent deviennent un pas (100 au plus, une frappe continue = un pas). Toute nouvelle action est donc annulable sans code de plus. Minuit et les rappels notifiés sont absorbés, pas annulables ; le temps de pomodoro survit à une annulation. Rien n'est gardé après la fermeture.
 
+**Saisie (v0.13.0)** : un mot ordinaire (« matin », « annuel », « 24/7 ») n'est une consigne que si ses voisins le confirment ; une deuxième date reste dans le titre ; les mots de liaison partent avec la date. `src/phrases.txt` : 200 phrases de tous les jours, toutes vérifiées par `phrases_de_tous_les_jours` (0.12.0 : 60 justes sur les 152 premières).
+
+**Report** : `Task.avant_report` garde l'échéance et le rappel d'origine d'une série, qui repart de là. Un rappel garde son écart en jours avec l'échéance (« la veille à 20 h »).
+
 **Date de début** : `Task.debut`, « à partir du 3 janvier » / `starting Jan 3`. `Task::masquee` l'écarte des vues, comptes, suggestions et de `--lister` (sauf Ma journée si on l'y a mise, recherche, section « Masquées »). Dans une série, l'écart avec l'échéance est gardé.
 
-**Petites fenêtres** (`petite.rs`) : créées à la demande (contexte egui et rendu CPU à elles), détruites à la fermeture, donc rien au repos. `Runner::petites` les ouvre et les ferme selon `saisie_ouverte` et `Data.rappels`. Saisie rapide : raccourci `saisie_touche` (Ctrl+Alt+N) pris par la fenêtre de l'icône, au tiers haut de l'écran de la souris, se ferme à Entrée, Échap ou perte du focus. Rappels : en haut à droite de l'écran principal, `WS_EX_NOACTIVATE`, attendent la fin d'un plein écran (revu toutes les 20 s seulement s'il y en a), gardés dans `Data.rappels` jusqu'à une réponse, même après un redémarrage.
+**Petites fenêtres** (`petite.rs`) : créées à la demande (contexte egui et rendu CPU à elles), détruites à la fermeture, donc rien au repos. `Runner::petites` les ouvre et les ferme selon `saisie_ouverte` et `Data.rappels`. Saisie rapide : raccourci `saisie_touche` (Ctrl+Alt+N) pris par la fenêtre de l'icône, au tiers haut de l'écran de la souris, se ferme à Entrée, Échap ou perte du focus. Rappels : en haut à droite de l'écran principal, `WS_EX_NOACTIVATE`, attendent la fin d'un plein écran (revu toutes les 20 s seulement s'il y en a), s'effacent si une appli passe en plein écran pendant qu'ils sont ouverts (revu toutes les 2 s), gardés dans `Data.rappels` jusqu'à une réponse, même après un redémarrage. La croix ne ferme que ceux qui sont montrés (5 au plus).
 
 **Largeur (v0.12.0)**, en points à la taille du texte : sous 560 le rail ne vient qu'à la demande (bouton devant le titre, pleine largeur) ; si la liste aurait moins de 320 à côté du détail, le détail la remplace (clic ; les flèches restent dans la liste). Colonnes : Liste à partir de 680, Rappel 560, Échéance 440 ; en dessous, date, rappel et liste passent sous le titre. Le test `rien_ne_se_chevauche` dessine toutes les vues de 340 à 1300 et refuse tout texte superposé ou hors de la fenêtre.
 
@@ -59,12 +66,12 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 
 ## 4. Direction artistique (v0.4.0, maquette A « registre »)
 
-Reprise trait pour trait de `socle/examples/maquettes_taches.rs` (`taches_registre`, rendue au zoom 1,25 : 1 pt = 1,25 px sur les PNG) : rail 212 pt (recherche 30 pt arrondie 6, vues espacées de 32, listes de 30, bloc pomodoro en bas sans anneau), échéancier (titre Segoe UI Black 30, saisie arrondie 6, colonnes Tâche / Liste à −262 / Échéance à −150 / Rappel à −34 du bord, lignes de 29 pt, groupes En retard / Aujourd'hui / Demain / Cette semaine / Plus tard / Sans date), détail 330 pt (propriétés en tableau clé / valeur, lignes de 42), barre d'état 26 pt. Un accent (celui de l'identité, `#FF8A65` / `#B4471F`) + neutres, gras pour les en-têtes. Sans cartes ; séparateurs fins. Textes courts : icônes + infobulles dans la barre d'état et le détail (menus ▾ pour les choix rapides), pas de lignes d'aide.
+Reprise trait pour trait de `socle/examples/maquettes_taches.rs` (`taches_registre`, rendue au zoom 1,25 : 1 pt = 1,25 px sur les PNG) : rail 212 pt (recherche 30 pt arrondie 6, vues espacées de 32, listes de 30, bloc pomodoro en bas sans anneau), échéancier (titre Segoe UI Black 30, saisie arrondie 6, colonnes Tâche / Liste à −262 / Échéance à −150 / Rappel à −34 du bord, lignes de 29 pt, groupes En retard / Aujourd'hui / Demain / Cette semaine / Plus tard / Sans date), détail 330 pt (propriétés en tableau clé / valeur, lignes de 42 ; depuis la 0.13.0 seulement celles qui sont remplies, une ligne « + » pour les autres, le Pomodoro jamais proposé), barre d'état 26 pt. Un accent (celui de l'identité, `#FF8A65` / `#B4471F`) + neutres, gras pour les en-têtes. Sans cartes ; séparateurs fins. Textes courts : icônes + infobulles dans la barre d'état et le détail (menus ▾ pour les choix rapides), pas de lignes d'aide.
 
 Fond uni par défaut (comme la maquette) ; une image se choisit dans Réglages → Apparence (ou Ctrl+K) : toute la fenêtre devient une seule surface de verre, opacité réglable jusqu'à 0 %. Coche dorée (`#F2B84B`) pour l'éclat seulement. Curseur de saisie fixe : aucun réveil au repos.
 
 **Widget du pomodoro** (le bloc « Maintenant » de la maquette B) : 440 pt de large, arrondi 14, fond à l'opacité choisie (70 % par défaut, jusqu'à 0 %). Fenêtre `WS_EX_LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW | TOPMOST` peinte par `UpdateLayeredWindow` (alpha par pixel, rendu egui CPU dans un 2e contexte qui partage les polices) sur son propre thread. Superposition constante : la prochaine tâche de Ma journée et « Terminer » (380 × 76) ; le bloc à minuteur seulement pendant un pomodoro ou pour la tâche choisie pour lui (v0.12.0). Quand il change de taille, il reste collé au bord d'écran le plus proche. Aucun halo autour du texte depuis la 0.12.0 : à 0 % de fond, la lisibilité dépend de ce qu'il y a derrière. Caché seulement par le raccourci, en plein écran, ou s'il n'y a aucune tâche. Coin bas droit de l'écran principal par défaut. Hors pomodoro, aucun réveil : 0 ms de CPU sur 30 s (10 M cycles), RAM privée 22 Mo.
-- Afficher / masquer : Ctrl+Alt+T (réglable) ; masqué tout seul quand une appli est en plein écran (`SHQueryUserNotificationState`, ou fenêtre de premier plan qui couvre son écran sans être agrandie ; revu à chaque changement de premier plan et à chaque mise à jour).
+- Afficher / masquer : Ctrl+Alt+T (réglable) ; masqué tout seul quand une appli est en plein écran (`SHQueryUserNotificationState`, ou fenêtre de premier plan qui couvre son écran sans être agrandie ; revu à chaque changement de premier plan, à chaque mise à jour, et toutes les 2 s tant que le widget est actif, pour une vidéo en F11).
 - Déplacer, cliquer ses boutons : Ctrl+Alt+W (réglable, ou Ctrl+K « Widget : déplacer, cliquer ») : la souris ne le traverse plus (liseré d'accent), on le glisse n'importe où hors des boutons, on clique Pause / Passer / Étape faite ; il redevient traversant 1,5 s après que la souris est sortie (8 s si elle n'y vient pas). Jamais de focus. Position gardée.
 
 ## 5. Conventions
@@ -81,7 +88,7 @@ Fond uni par défaut (comme la maquette) ; une image se choisit dans Réglages �
 
 ## 6. Fonctionnalités
 
-Testé par `cargo test --release` (59 tests : saisie naturelle FR/EN, récurrences (tableau de dates et de phrases), sons, règles du modèle, pomodoro, annulation, rendu complet sans fenêtre de 300 tâches dans toutes les vues). Vérifié par capture invisible : Ma journée, détail avec étapes une à une et aperçu de saisie, suggestions, Planifié.
+Testé par `cargo test` (95 tests : saisie naturelle FR/EN, récurrences (tableau de dates et de phrases), sons, règles du modèle, pomodoro, annulation, rendu complet sans fenêtre de 300 tâches dans toutes les vues). Vérifié par capture invisible : Ma journée, détail avec étapes une à une et aperçu de saisie, suggestions, Planifié.
 
 Mesures (i9-9900K, release) :
 - exe 6,6 Mo ;
@@ -103,7 +110,7 @@ Mesures (i9-9900K, release) :
 - L'occurrence du jour entre dans Ma journée une fois par jour (`repeat_day`) : la retirer à la main tient.
 - Les compteurs (`target`, `reset`) restent indépendants ; une tâche à compteur récurrente crée la suivante quand le compteur est plein.
 - « 3 jours après avoir coché » (`Recur.apres`, v0.11.0) : l'intervalle part du jour de la coche ; jamais fixé sur une date. `sauter` avance à la prochaine occurrence sans trace, `pause` à la première à partir d'une date (ligne de commande).
-- Saisie : `nlp.rs` (`step_repeat`, `until_at`), en français toujours et en anglais quand l'interface est en anglais. Réglage à la souris : ligne « Répéter » du panneau (saisie, préréglages, réglage fin).
+- Saisie : `nlp.rs`, en français toujours et en anglais quand l'interface est en anglais. Réglage à la souris : ligne « Répéter » du panneau (saisie, préréglages, réglage fin).
 - Données : `version` 2. Un fichier de version 1 est copié tel quel en `taches.json.v1.bak` avant la première réécriture (fenêtre ou ligne de commande) ; les champs ajoutés ont des valeurs par défaut, rien n'est perdu.
 - `--comprendre` et `--lister` : clé ajoutée `"repetition"` (texte lisible dans la langue de l'appli, ou `null`) ; le reste du contrat v1 est inchangé.
 

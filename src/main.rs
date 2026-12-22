@@ -5,6 +5,7 @@ mod app;
 mod capture;
 mod cli;
 mod export;
+mod fichier;
 mod historique;
 mod liens;
 mod model;
@@ -73,6 +74,8 @@ struct Runner {
     rappels_vus: (Vec<u64>, Option<i64>),
     /// un échec d'installation a déjà été annoncé
     echec_dit: bool,
+    /// l'enregistrement à la fermeture a échoué et c'est dit : la demande suivante quitte
+    quitter_quand_meme: bool,
     /// première image à vide faite (egui n'a pas de polices avant) ; ses textures attendent la première vraie image
     amorce: Option<egui::TexturesDelta>,
     /// séquence à capturer (`TACHES_SEQUENCE`, feature `capture`)
@@ -197,16 +200,17 @@ impl Runner {
         }
     }
 
-    /// Ouvre ou ferme la saisie rapide et les rappels, selon ce que veut l'appli. Vrai : des
-    /// rappels attendent la fin d'un plein écran.
-    fn petites(&mut self, el: &ActiveEventLoop) -> bool {
-        let Some(a) = self.app.as_ref() else { return false };
+    /// Ouvre ou ferme la saisie rapide et les rappels, selon ce que veut l'appli. Renvoie quand
+    /// revoir le plein écran : des rappels en attendent la fin, ou doivent lui céder la place.
+    fn petites(&mut self, el: &ActiveEventLoop) -> Option<std::time::Duration> {
+        let a = self.app.as_ref()?;
         if self.visible && self.frames == 0 {
-            return false; // thème et police sont adoptés à la première image
+            return None; // thème et police sont adoptés à la première image
         }
         // règle n° 0 : en essai, seulement si on le demande (et alors invisibles)
         let test = socle::testmode::enabled();
-        let mut attend = false;
+        let mut revoir = None;
+        let secondes = std::time::Duration::from_secs;
         for (genre, voulue) in [(petite::Genre::Saisie, a.saisie_ouverte), (petite::Genre::Rappels, (!a.data.rappels.is_empty() || a.absence_min().is_some()) && (!test || std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "rappels" || e == "absence")))] {
             let i = self.petites.iter().position(|p| p.genre == genre);
             match (i, voulue) {
@@ -214,22 +218,37 @@ impl Runner {
                     self.petites.remove(i);
                 }
                 // un jeu ou une vidéo en plein écran : les rappels attendent la fin
-                (None, true) if genre == petite::Genre::Rappels && !test && widget::plein_ecran(std::ptr::null_mut()) => attend = true,
+                (None, true) if genre == petite::Genre::Rappels && !test && widget::plein_ecran(std::ptr::null_mut()) => revoir = Some(secondes(20)),
+                // lancé pendant que le panneau est ouvert : il s'efface, et reviendra
+                (Some(i), true) if genre == petite::Genre::Rappels && !test && widget::plein_ecran(hwnd_of(&self.petites[i].window) as _) => {
+                    self.petites.remove(i);
+                    revoir = Some(secondes(20));
+                }
                 (None, true) => {
                     let (polices, k) = a.polices_petites();
                     if let Some(p) = petite::Petite::new(el, genre, polices, k, self.proxy.clone()) {
                         p.montrer();
                         self.petites.push(p);
                     }
+                    if genre == petite::Genre::Rappels && !test {
+                        revoir = Some(secondes(2));
+                    }
                 }
-                (Some(_), true) if genre == petite::Genre::Rappels && (self.rappels_vus.0 != a.data.rappels || self.rappels_vus.1 != a.absence_min()) => self.petites.iter().filter(|p| p.genre == genre).for_each(|p| p.window.request_redraw()),
+                (Some(i), true) if genre == petite::Genre::Rappels => {
+                    if self.rappels_vus.0 != a.data.rappels || self.rappels_vus.1 != a.absence_min() {
+                        self.petites[i].window.request_redraw();
+                    }
+                    if !test {
+                        revoir = Some(secondes(2));
+                    }
+                }
                 _ => {}
             }
         }
         if self.rappels_vus.0 != a.data.rappels || self.rappels_vus.1 != a.absence_min() {
             self.rappels_vus = (a.data.rappels.clone(), a.absence_min());
         }
-        attend
+        revoir
     }
 
     fn peindre_petite(&mut self, i: usize) {
@@ -251,6 +270,9 @@ impl Runner {
         if out.quit {
             self.quit();
         }
+        if out.relire {
+            self.relire();
+        }
         if out.hide {
             self.hide();
         }
@@ -265,11 +287,62 @@ impl Runner {
     }
 
     fn quit(&mut self) {
-        if let Some(a) = self.app.as_mut() {
-            a.flush();
-        }
+        if let Some(a) = self.app.as_mut()
+            && a.flush().is_err()
+            && !self.quitter_quand_meme {
+                // disque plein, fichier tenu par un autre programme : l'erreur est affichée
+                self.quitter_quand_meme = true;
+                return self.show();
+            }
         tray::stop();
         std::process::exit(0);
+    }
+
+    /// L'appli et ses branchements : au démarrage, et quand le fichier de tâches redevient lisible.
+    fn nouvelle_app(&self, window: &Window, renderer: &Rc<RefCell<EguiSoftwareRender>>) -> app::App {
+        let mut a = app::App::new(&self.ctx, data_path());
+        a.hab.set_fenetre(hwnd_of(window)); // fond « Windows » calé sur le bureau
+        // fenêtre cachée, egui n'annonce que la première demande d'image : le socle nous réveille lui-même
+        let p = self.proxy.clone();
+        a.maj.reveiller_par(move || {
+            let _ = p.send_event(UserEvent::MajReveil);
+        });
+        // déplacement fluide : le socle redessine le fond avant que la fenêtre bouge
+        let r = renderer.clone();
+        a.hab.suivre(move |px, w, h| {
+            if let Ok(mut r) = r.try_borrow_mut() {
+                r.blit_canvas_to_buffer(&mut BufferMutRef::new(bytemuck::cast_slice_mut(px), w, h));
+            }
+        });
+        let p = self.proxy.clone();
+        a.widget_sink = Some(Box::new(move |e| {
+            let _ = p.send_event(UserEvent::Widget(e));
+        }));
+        tray::DODO.store(a.penombre.is_some(), std::sync::atomic::Ordering::Relaxed);
+        if let Some(msg) = socle::crash::pending_toast(crash_nom(), "Tasks") {
+            a.toasts.error(msg);
+        }
+        if !socle::testmode::enabled() {
+            if !a.bloque() {
+                tray::autostart(a.data.settings.demarrage_windows);
+            }
+            tray::set_touche(&a.data.settings.saisie_touche);
+        }
+        a
+    }
+
+    fn relire(&mut self) {
+        let Some(g) = &self.gfx else { return };
+        let mut a = self.nouvelle_app(&g.window, &g.renderer);
+        for args in self.app.take().map(|a| a.en_attente).unwrap_or_default() {
+            a.on_args(&args);
+        }
+        socle::i18n::set(&a.data.settings.langue);
+        if self.visible {
+            a.on_show();
+        }
+        self.app = Some(a);
+        self.redraw();
     }
 
     fn hide(&mut self) {
@@ -338,32 +411,7 @@ impl ApplicationHandler<UserEvent> for Runner {
             use socle::theme::bureau::{Ajustement, Bureau, EcranBureau, RectI};
             socle::theme::bureau::imposer(Some(Bureau { ecrans: vec![EcranBureau { rect: RectI::new(0, 0, 1920, 1080), image: Some(PathBuf::from(img)) }], mode: Ajustement::Remplir, couleur: 0x20_20_20 }));
         }
-        let mut a = app::App::new(&self.ctx, data_path());
-        a.hab.set_fenetre(hwnd_of(&window)); // fond « Windows » calé sur le bureau
-        // fenêtre cachée, egui n'annonce que la première demande d'image : le socle nous réveille lui-même
-        let p = self.proxy.clone();
-        a.maj.reveiller_par(move || {
-            let _ = p.send_event(UserEvent::MajReveil);
-        });
-        // déplacement fluide : le socle redessine le fond avant que la fenêtre bouge
-        let r = renderer.clone();
-        a.hab.suivre(move |px, w, h| {
-            if let Ok(mut r) = r.try_borrow_mut() {
-                r.blit_canvas_to_buffer(&mut BufferMutRef::new(bytemuck::cast_slice_mut(px), w, h));
-            }
-        });
-        let p = self.proxy.clone();
-        a.widget_sink = Some(Box::new(move |e| {
-            let _ = p.send_event(UserEvent::Widget(e));
-        }));
-        tray::DODO.store(a.penombre.is_some(), std::sync::atomic::Ordering::Relaxed);
-        if let Some(msg) = socle::crash::pending_toast(crash_nom(), "Tasks") {
-            a.toasts.error(msg);
-        }
-        if !test {
-            tray::autostart(a.data.settings.demarrage_windows);
-            tray::set_touche(&a.data.settings.saisie_touche);
-        }
+        let mut a = self.nouvelle_app(&window, &renderer);
         a.on_args(&std::mem::take(&mut self.args));
         a.essai();
         // essais : `TACHES_WIDGET_CAPTURE=fichier.png` rend le widget sans fenêtre, sur une image
@@ -389,10 +437,7 @@ impl ApplicationHandler<UserEvent> for Runner {
                 && let Some(a) = self.app.as_mut() {
                     match self.petites[i].genre {
                         petite::Genre::Saisie => a.saisie_ouverte = false,
-                        petite::Genre::Rappels => {
-                            a.absence = None;
-                            a.data.rappels.clear();
-                        }
+                        petite::Genre::Rappels => a.fermer_rappels(),
                     }
                 }
             return;
@@ -402,7 +447,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         match event {
             WindowEvent::CloseRequested => {
                 if let Some(a) = self.app.as_mut() {
-                    a.save_now();
+                    let _ = a.save_now(); // un échec est dit et réessayé
                 }
                 self.hide();
             }
@@ -453,11 +498,11 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                 }
                 tray::Event::Quit => self.quit(),
-                tray::Event::Saisie => {
-                    if let Some(a) = self.app.as_mut() {
-                        a.saisie_ouverte = !a.saisie_ouverte;
-                    }
-                }
+                tray::Event::Saisie => match self.app.as_mut() {
+                    Some(a) if a.bloque() => self.show(),
+                    Some(a) => a.saisie_ouverte = !a.saisie_ouverte,
+                    None => {}
+                },
                 tray::Event::ToucheIndisponible => {
                     if let Some(a) = self.app.as_mut() {
                         a.saisie_prise = true;
@@ -474,6 +519,12 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                 }
                 tray::Event::Reveil => {} // `about_to_wait` suit : rappels échus, jour suivant
+                tray::Event::Fin => {
+                    if let Some(a) = self.app.as_mut() {
+                        let _ = a.flush();
+                    }
+                    tray::fin_prete();
+                }
             },
             UserEvent::Petite(g) => self.petites.iter().filter(|p| p.genre == g).for_each(|p| p.window.request_redraw()),
             UserEvent::Quitter => self.quit(),
@@ -526,6 +577,9 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
         }
         if let Some(a) = self.app.as_mut() {
+            if let Some(m) = a.blocage_tick() {
+                tray::notify("Tasks", m);
+            }
             let (changed, wake) = a.tick();
             if changed && self.visible {
                 self.redraw();
@@ -536,8 +590,8 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
         }
         self.after();
-        if self.petites(el) {
-            let t = Instant::now() + std::time::Duration::from_secs(20);
+        if let Some(d) = self.petites(el) {
+            let t = Instant::now() + d;
             next = Some(next.map_or(t, |n| n.min(t)));
         }
         if let Some(t) = self.next_repaint
@@ -554,7 +608,7 @@ impl ApplicationHandler<UserEvent> for Runner {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         if let Some(a) = self.app.as_mut() {
-            a.flush();
+            let _ = a.flush();
         }
         tray::stop();
     }
@@ -628,7 +682,7 @@ fn main() {
         sound::MUTE.store(true, std::sync::atomic::Ordering::Relaxed); // règle n° 0 : aucun son
     }
     // avant les commandes : la langue décide aussi des mots compris à la saisie
-    socle::i18n::init(&[("en", include_str!("../lang/en.txt"))], &cli::load(&data_path()).settings.langue);
+    socle::i18n::init(&[("en", include_str!("../lang/en.txt"))], &fichier::langue(&data_path()));
     // commandes sans fenêtre (Lanceur) : jamais d'interface ici
     if let Some(code) = cli::run(&args, &data_path()) {
         std::process::exit(code);
@@ -676,7 +730,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Default::default(), echec_dit: false, amorce: None, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
+    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Default::default(), echec_dit: false, quitter_quand_meme: false, amorce: None, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
     let _ = event_loop.run_app(&mut runner);
 }
 

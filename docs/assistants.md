@@ -17,9 +17,9 @@ $r = .\Tasks.exe --lister retard --json | ConvertFrom-Json
 `Tasks.exe --aide` donne toutes les commandes ([la même liste ici](aide-fr.txt)).
 
 **Règles pour un assistant**
-1. Toujours passer `--json`. Réponse : `{"v":1,"ok":true,"tache":{…}}`, ou `{"v":1,"ok":false,"erreur":"…"}` avec le code de sortie 2. Une commande refusée n'a rien changé.
+1. Toujours passer `--json`. Réponse : `{"v":1,"ok":true,"tache":{…}}`, ou `{"v":1,"ok":false,"erreur":"…"}` avec le code de sortie 2. Une commande refusée n'a rien changé ; un fichier de tâches illisible donne aussi une erreur, jamais une liste vide.
 2. Retrouver l'`id` par `--lister --chercher "…" --json` ; ne jamais l'inventer. `--lister` s'arrête à 20 tâches : `total` dit combien il y en a, `--max` en montre plus.
-3. Donner les dates en `AAAA-MM-JJ` ou `"AAAA-MM-JJ HH:MM"`. Les mots (« lundi 9h ») sont compris aussi ; `--comprendre "…" --json` montre ce qui serait retenu, sans rien ajouter.
+3. Donner les dates en `AAAA-MM-JJ` ou `"AAAA-MM-JJ HH:MM"`. Les mots (« lundi 9h ») sont compris aussi ; `--comprendre "…" --json` montre ce qui serait retenu (dont `debut`), sans rien ajouter.
 4. Demander l'accord de l'utilisateur avant `--supprimer`. `--restaurer <id>` répare pendant 30 jours.
 5. Sous PowerShell, garder `$r = …` ou `| …` derrière la commande : sans cela, PowerShell n'attend pas la fin.
 
@@ -44,9 +44,9 @@ $r = .\Tasks.exe --lister retard --json | ConvertFrom-Json
 `Tasks.exe --aide` prints every command ([same list here](aide-en.txt)). Command names and JSON keys are French in both languages; the list says what each one does.
 
 **Rules for an assistant**
-1. Always pass `--json`. Answer: `{"v":1,"ok":true,"tache":{…}}`, or `{"v":1,"ok":false,"erreur":"…"}` with exit code 2. A refused command changed nothing.
+1. Always pass `--json`. Answer: `{"v":1,"ok":true,"tache":{…}}`, or `{"v":1,"ok":false,"erreur":"…"}` with exit code 2. A refused command changed nothing; an unreadable task file is an error too, never an empty list.
 2. Find the `id` with `--lister --chercher "…" --json`; never make one up. `--lister` stops at 20 tasks: `total` tells how many there are, `--max` shows more.
-3. Give dates as `YYYY-MM-DD` or `"YYYY-MM-DD HH:MM"`. Plain words work too (English ones when the app is set to English); `--comprendre "…" --json` shows how a text would be read, without adding anything.
+3. Give dates as `YYYY-MM-DD` or `"YYYY-MM-DD HH:MM"`. Plain words work too (English ones when the app is set to English); `--comprendre "…" --json` shows how a text would be read (including `debut`, the start date), without adding anything.
 4. Ask the user before `--supprimer` (delete). `--restaurer <id>` brings a task back for 30 days.
 5. In PowerShell, keep `$r = …` or `| …` around the command: without it, PowerShell does not wait for the result.
 
