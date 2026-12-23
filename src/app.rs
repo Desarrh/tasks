@@ -179,6 +179,21 @@ enum Act {
     Restaurer(u64),
     /// ces tâches en retard passent à aujourd'hui
     Rattraper(Vec<u64>),
+    /// Ctrl+clic : ajoute ou retire du choix ; vrai, Maj+clic : tout jusque-là
+    Choisir(u64, bool),
+    /// le geste vaut pour toutes les tâches choisies, si celle-ci en est
+    Tous(Geste, u64),
+}
+
+#[derive(Clone, Copy)]
+enum Geste {
+    Cocher,
+    MaJournee,
+    Etoile,
+    Supprimer,
+    Deplacer(u64),
+    Dater(Option<NaiveDate>),
+    Dupliquer,
 }
 
 pub struct App {
@@ -284,6 +299,12 @@ pub struct App {
     shown: Vec<u64>,
     /// la sélection vient de bouger au clavier : la liste défile jusqu'à elle
     vers_sel: bool,
+    /// plusieurs tâches choisies (`sel` en est) ; vide sinon
+    choix: Vec<u64>,
+    /// d'où part un choix à la suite (Maj)
+    ancre: Option<u64>,
+    /// fenêtre « Restaurer une sauvegarde »
+    sauvegardes: Option<Vec<crate::fichier::Sauvegarde>>,
 }
 
 impl App {
@@ -294,6 +315,8 @@ impl App {
         let (mut data, perdus, blocage) = crate::fichier::ouvrir(&path);
         #[cfg(not(test))] // une langue pour tout le programme : les tests tournent ensemble
         socle::i18n::set(&data.settings.langue);
+        #[cfg(not(test))]
+        nlp::regler_heures(data.settings.heure_matin, data.settings.heure_soir, data.settings.heure_rappel);
         crate::fichier::garder(&path, &data, perdus);
         data.version = data.version.max(DATA_VERSION);
         if data.list(DEFAULT_LIST).is_none() {
@@ -405,6 +428,9 @@ impl App {
             affiche: Affiche::default(),
             shown: Vec::new(),
             vers_sel: false,
+            choix: Vec::new(),
+            ancre: None,
+            sauvegardes: None,
         }
     }
 
@@ -632,7 +658,7 @@ impl App {
     /// Bouton d'un rappel : 0 terminer (ou +1), 1 dans 10 min, 2 dans 1 h, 3 demain à la même heure.
     fn rappel_action(&mut self, id: u64, i: usize) {
         let n = now();
-        let heure = self.data.get(id).and_then(|t| t.remind).map_or(nine(), |r| r.time());
+        let heure = self.data.get(id).and_then(|t| t.remind).map_or_else(nlp::heure_rappel, |r| r.time());
         let quand = match i {
             0 => {
                 self.data.rappels.retain(|x| *x != id);
@@ -1140,6 +1166,14 @@ impl App {
         let _ = image::save_buffer(out, &img, cw as u32, ch as u32, image::ColorType::Rgba8);
     }
 
+    /// Taille et place de la fenêtre, retenues quand elle se ferme.
+    pub fn set_fenetre(&mut self, f: Fenetre) {
+        if self.data.settings.fenetre != Some(f) {
+            self.data.settings.fenetre = Some(f);
+            self.touch();
+        }
+    }
+
     pub fn focus_new(&mut self) {
         self.focus_new = true;
     }
@@ -1162,7 +1196,7 @@ impl App {
     pub fn on_args(&mut self, args: &[String]) {
         if let Some(b) = self.blocage.as_ref().filter(|_| crate::cli::modifie(args)) {
             if args.iter().any(|a| a == "--reponse") {
-                crate::cli::repondre(args, &Err(b.raison.clone()));
+                crate::cli::repondre(args, &Err(format!("taches.json : {}", b.raison)));
             } else {
                 self.en_attente.push(args.to_vec()); // personne n'attend la réponse : appliquée plus tard
             }
@@ -1217,10 +1251,122 @@ impl App {
         Some(id)
     }
 
+    /// Les tâches visées par un geste sur `id` : tout le choix s'il en fait partie, dans l'ordre affiché.
+    fn groupe(&self, id: u64) -> Vec<u64> {
+        if self.choix.contains(&id) { self.shown.iter().copied().filter(|i| self.choix.contains(i)).collect() } else { vec![id] }
+    }
+
+    fn choisir(&mut self, id: u64, suite: bool) {
+        if suite {
+            let place = |x: u64| self.shown.iter().position(|i| *i == x);
+            let depart = self.ancre.or(self.sel).and_then(place);
+            if let (Some(a), Some(b)) = (depart, place(id)) {
+                self.ancre = Some(self.shown[a]);
+                self.choix = self.shown[a.min(b)..=a.max(b)].to_vec();
+            }
+            self.sel = Some(id);
+        } else {
+            if self.choix.is_empty() {
+                self.choix.extend(self.sel);
+            }
+            if let Some(i) = self.choix.iter().position(|x| *x == id) {
+                self.choix.remove(i);
+                self.sel = self.choix.last().copied();
+            } else {
+                self.choix.push(id);
+                self.sel = Some(id);
+            }
+            self.ancre = self.sel;
+        }
+        if self.choix.len() < 2 {
+            self.choix.clear();
+        }
+    }
+
+    /// Un geste sur toutes les tâches choisies : elles finissent dans le même état que celle visée.
+    fn tous(&mut self, g: Geste, id: u64) {
+        let today = self.today;
+        let ids = self.groupe(id);
+        let k = ids.len();
+        let etat = |t: &Task| match g {
+            Geste::Cocher => t.is_done(),
+            Geste::MaJournee => t.in_my_day(today),
+            Geste::Etoile => t.important,
+            _ => false,
+        };
+        let vise = self.data.get(id).is_some_and(etat);
+        let mut copies = Vec::new();
+        for i in ids {
+            if self.data.get(i).is_none_or(|t| etat(t) != vise) {
+                continue;
+            }
+            match g {
+                Geste::Cocher => self.apply(Act::Toggle(i)),
+                Geste::MaJournee => self.apply(Act::MyDay(i)),
+                Geste::Etoile => self.apply(Act::Star(i)),
+                Geste::Supprimer => self.apply(Act::Delete(i)),
+                Geste::Deplacer(l) => self.apply(Act::MoveTo(i, l)),
+                Geste::Dater(Some(d)) => _ = self.data.reporter(i, d, None, now()),
+                Geste::Dater(None) => {
+                    if let Some(t) = self.data.get_mut(i) {
+                        t.dater(None);
+                        t.touched = now();
+                    }
+                }
+                Geste::Dupliquer => copies.extend(self.data.dupliquer(i, now())),
+            }
+        }
+        if k > 1 {
+            match g {
+                Geste::Supprimer => self.toasts.info(tr!("{n} tâches supprimées", n = k)),
+                Geste::Deplacer(l) => self.toasts.info(tr!("{n} tâches déplacées vers {l}", n = k, l = self.data.list_name(l))),
+                _ => {}
+            }
+        }
+        if let Some(c) = copies.last() {
+            self.sel = Some(*c);
+            self.choix = if copies.len() > 1 { copies } else { Vec::new() };
+        }
+        self.detail_for = None;
+        self.touch();
+    }
+
+    /// Remet les tâches et les listes d'une sauvegarde, pas les réglages. Ctrl+Z revient en arrière ;
+    /// après une fermeture, l'état d'avant est dans `sauvegardes\\avant-restauration.json`.
+    fn restaurer_sauvegarde(&mut self, s: &crate::fichier::Sauvegarde) {
+        let lu = std::fs::read(&s.path).map_err(|e| e.to_string()).and_then(|o| crate::fichier::decoder(&o));
+        let r = lu.map_err(|e| format!("{} : {e}", tr!("Sauvegarde illisible"))).and_then(|(d, _)| {
+            let avant = crate::export::dossier(&self.path).join("avant-restauration.json");
+            let ecrit = serde_json::to_vec(&self.data).map_err(|e| e.to_string()).and_then(|j| socle::paths::write_atomic(&avant, &j).map_err(|e| e.to_string()));
+            ecrit.map(|()| d).map_err(|e| tr!("Non enregistré : {e}", e = e))
+        });
+        match r {
+            Ok(d) => {
+                let moi = &mut self.data;
+                (moi.tasks, moi.lists, moi.corbeille) = (d.tasks, d.lists, d.corbeille);
+                moi.next_id = moi.next_id.max(d.next_id);
+                moi.rappels.clear();
+                moi.roll(self.today);
+                if moi.list(DEFAULT_LIST).is_none() {
+                    moi.lists.insert(0, List { id: DEFAULT_LIST, name: "Tâches".into(), icon: "maison".into() });
+                }
+                self.set_view(View::List(DEFAULT_LIST));
+                self.touch();
+                self.toasts.ok(format!("{}  Ctrl+Z", tr!("Sauvegarde reprise")));
+            }
+            Err(e) => self.toasts.error(e),
+        }
+    }
+
     fn apply(&mut self, a: Act) {
         let n = now();
         match a {
-            Act::Select(id) => (self.sel, self.detail_ouvert) = (Some(id), true),
+            Act::Select(id) => {
+                (self.sel, self.ancre, self.detail_ouvert) = (Some(id), Some(id), true);
+                self.choix.clear();
+            }
+            Act::Choisir(id, suite) => self.choisir(id, suite),
+            Act::Tous(g, id) => self.tous(g, id),
             Act::Rattraper(ids) => {
                 let today = self.today;
                 for id in &ids {
@@ -1350,23 +1496,9 @@ impl App {
         let today = self.today;
         let n = now();
         match target {
-            View::MyDay => {
-                if let Some(t) = self.data.get_mut(id) {
-                    t.my_day = Some(today);
-                }
-                self.toasts.info(tr!("Ajoutée à Ma journée"));
-            }
-            View::Important => {
-                if let Some(t) = self.data.get_mut(id) {
-                    t.important = true;
-                }
-            }
-            View::Planned => {
-                if let Some(t) = self.data.get_mut(id) {
-                    t.due.get_or_insert(today);
-                }
-            }
-            View::List(l) => return self.apply(Act::MoveTo(id, l)),
+            View::MyDay => self.toasts.info(tr!("Ajoutée à Ma journée")),
+            View::Important | View::Planned => {}
+            View::List(l) => return self.apply(Act::Tous(Geste::Deplacer(l), id)),
             View::Pomodoro => {
                 // déposer une tâche sur Pomodoro : le minuteur travaille pour elle
                 self.pomo_task = Some(id);
@@ -1375,9 +1507,15 @@ impl App {
                 }
                 return;
             }
-            View::Search | View::Corbeille => {}
+            View::Search | View::Corbeille => return,
         }
-        if let Some(t) = self.data.get_mut(id) {
+        for i in self.groupe(id) {
+            let Some(t) = self.data.get_mut(i) else { continue };
+            match target {
+                View::MyDay => t.my_day = Some(today),
+                View::Important => t.important = true,
+                _ => _ = t.due.get_or_insert(today),
+            }
             t.touched = n;
         }
         self.touch();
@@ -1390,6 +1528,7 @@ impl App {
         self.view = v;
         self.rail_ouvert = false;
         self.sel = None;
+        self.choix.clear();
         if v != View::MyDay {
             self.suggest_open = false;
         }
@@ -1540,6 +1679,8 @@ impl App {
             Command::new("rattraper", tr!("Tout le retard à aujourd'hui")).group(tr!("Tâches")).icon(Icon::ArrowRight).enabled(self.data.tasks.iter().any(|t| self.en_retard(t))),
             Command::new("edit", tr!("Modifier")).group(tr!("Tâches")).keys("Entrée").icon(Icon::Edit).enabled(sel),
             Command::new("delete", tr!("Supprimer")).group(tr!("Tâches")).keys("Suppr").icon(Icon::Trash).enabled(sel),
+            Command::new("dupliquer", tr!("Dupliquer")).group(tr!("Tâches")).keys("Ctrl+Maj+D").icon(Icon::Copy).enabled(sel),
+            Command::new("tout", tr!("Choisir plusieurs tâches")).group(tr!("Tâches")).keys("Ctrl+A").enabled(!self.shown.is_empty()),
             Command::new("sauter", tr!("Sauter cette fois")).group(tr!("Tâches")).enabled(self.sel.and_then(|i| self.data.get(i)).is_some_and(|t| t.repeat.is_some() && !t.is_done())),
             Command::new("undo", tr!("Annuler l'action")).group(tr!("Tâches")).keys("Ctrl+Z").icon(Icon::Undo).enabled(self.hist.peut(false) || self.hist_gen != self.generation),
             Command::new("redo", tr!("Refaire")).group(tr!("Tâches")).keys("Ctrl+Maj+Z").enabled(self.hist.peut(true)),
@@ -1568,6 +1709,7 @@ impl App {
             Command::new("exp:md", tr!("Exporter en {f}", f = "Markdown")).group(tr!("Données")).icon(Icon::Save),
             Command::new("exp:csv", tr!("Exporter en {f}", f = "CSV")).group(tr!("Données")).icon(Icon::Save),
             Command::new("exp:txt", tr!("Exporter en {f}", f = tr!("texte"))).group(tr!("Données")).icon(Icon::Save),
+            Command::new("restaurer", tr!("Restaurer une sauvegarde…")).group(tr!("Données")).icon(Icon::Undo),
             Command::new("sauvegardes", tr!("Ouvrir les sauvegardes")).group(tr!("Données")).icon(Icon::Folder),
             Command::new("settings", tr!("Réglages")).group(tr!("Réglages")).keys("Ctrl+,").icon(Icon::Settings),
             Command::new("theme", tr!("Thème clair / sombre")).group(tr!("Réglages")).icon(if self.pal.dark { Icon::Sun } else { Icon::Moon }),
@@ -1598,11 +1740,24 @@ impl App {
             "new" => self.focus_new = true,
             "saisie" => self.saisie_ouverte = true,
             "toggle" if self.view == View::Pomodoro => self.pomo_play_pause(),
-            "toggle" => sel.into_iter().for_each(|i| self.apply(Act::Toggle(i))),
+            "toggle" => sel.into_iter().for_each(|i| self.tous(Geste::Cocher, i)),
             "back" => sel.into_iter().for_each(|i| self.apply(Act::Back(i))),
-            "myday" => sel.into_iter().for_each(|i| self.apply(Act::MyDay(i))),
-            "star" => sel.into_iter().for_each(|i| self.apply(Act::Star(i))),
-            "delete" => sel.into_iter().for_each(|i| self.apply(Act::Delete(i))),
+            "myday" => sel.into_iter().for_each(|i| self.tous(Geste::MaJournee, i)),
+            "star" => sel.into_iter().for_each(|i| self.tous(Geste::Etoile, i)),
+            "delete" => sel.into_iter().for_each(|i| self.tous(Geste::Supprimer, i)),
+            "dupliquer" => sel.into_iter().for_each(|i| self.tous(Geste::Dupliquer, i)),
+            "tout" => {
+                self.choix = if self.shown.len() > 1 { self.shown.clone() } else { Vec::new() };
+                self.sel = self.sel.or(self.shown.first().copied());
+            }
+            "restaurer" => {
+                let v = crate::fichier::sauvegardes(&self.path);
+                if v.is_empty() {
+                    self.toasts.info(tr!("Aucune sauvegarde"));
+                } else {
+                    self.sauvegardes = Some(v);
+                }
+            }
             "due" => (self.focus_due, self.detail_ouvert) = (true, true),
             "edit" => (self.focus_title, self.detail_ouvert) = (true, true),
             "rattraper" => {
@@ -1703,7 +1858,7 @@ impl App {
                 } else if let Some(l) = id.strip_prefix("list:").and_then(|x| x.parse().ok()) {
                     self.set_view(View::List(l));
                 } else if let (Some(l), Some(t)) = (id.strip_prefix("move:").and_then(|x| x.parse().ok()), sel) {
-                    self.apply(Act::MoveTo(t, l));
+                    self.tous(Geste::Deplacer(l), t);
                 }
             }
         }
@@ -1772,6 +1927,8 @@ impl App {
                 run = Some("done");
             } else if i.consume_key(Modifiers::COMMAND, Key::Q) {
                 run = Some("quit");
+            } else if i.consume_key(ctrl_shift, Key::D) {
+                run = Some("dupliquer");
             } else if i.consume_key(Modifiers::COMMAND, Key::D) {
                 run = Some("myday");
             } else if i.consume_key(Modifiers::COMMAND, Key::I) {
@@ -1820,8 +1977,12 @@ impl App {
         }
         let mut r: Option<&str> = None;
         let mut mv: i32 = 0;
+        let mut suite = false;
         ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
+            suite = i.modifiers.shift;
+            if i.consume_key(Modifiers::COMMAND, Key::A) {
+                r = Some("tout");
+            } else if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
                 r = Some("up");
             } else if i.consume_key(Modifiers::ALT, Key::ArrowDown) {
                 r = Some("down");
@@ -1852,7 +2013,13 @@ impl App {
                     None if mv > 0 => 0,
                     None => n - 1,
                 };
-                self.sel = Some(self.shown[j as usize]);
+                let id = self.shown[j as usize];
+                if suite {
+                    self.choisir(id, true);
+                } else {
+                    (self.sel, self.ancre) = (Some(id), Some(id));
+                    self.choix.clear();
+                }
                 self.vers_sel = true;
             }
         }
@@ -1860,6 +2027,8 @@ impl App {
             Some("esc") => {
                 if self.rail_ouvert {
                     self.rail_ouvert = false;
+                } else if !self.choix.is_empty() {
+                    self.choix.clear();
                 } else if self.sel.is_some() {
                     self.sel = None;
                 } else if self.suggest_open {
@@ -1943,6 +2112,7 @@ fn long_date(d: NaiveDate) -> String {
     format!("{} {} {}", J[d.weekday().num_days_from_monday() as usize], d.day(), M[d.month0() as usize])
 }
 
+#[cfg(test)]
 pub fn nine() -> NaiveTime {
     NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default()
 }
@@ -2641,6 +2811,146 @@ mod tests {
         a.run(&ctx, "due");
         assert!(lignes(&mut a).contains(&"Échéance".to_string()));
         assert!(ctx.memory(|m| m.has_focus(Id::unique("d-echeance"))));
+    }
+
+    /// Q4 : trois lignes collées faisaient un seul titre.
+    #[test]
+    fn coller_plusieurs_lignes() {
+        let mut a = app("coller");
+        a.view = View::List(DEFAULT_LIST);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        jouer(&mut a, &ctx, 1000.0, vec![egui::Event::Paste("- pain\r\n\r\n• lait demain\n* [ ] œufs\ndemain".into())]);
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        let titres: Vec<&str> = a.shown.iter().map(|i| a.data.get(*i).unwrap().title.as_str()).collect();
+        assert_eq!(titres, ["pain", "lait", "œufs", "demain"]);
+        assert!(a.new_text.is_empty() && a.data.tasks.iter().any(|t| t.title == "lait" && t.due.is_some()));
+        a.undo(false);
+        assert!(a.data.tasks.is_empty(), "un seul Ctrl+Z");
+        // une seule ligne : collée dans le champ, comme avant
+        jouer(&mut a, &ctx, 1000.0, vec![egui::Event::Paste("beurre\n".into())]);
+        assert!(a.new_text.starts_with("beurre") && a.data.tasks.is_empty());
+    }
+
+    /// Q5 : « #mai » propose « Maison et jardin », Tab l'accepte.
+    #[test]
+    fn completer_une_liste() {
+        let mut a = app("completer");
+        let l = a.data.add_list("Maison et jardin");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        jouer(&mut a, &ctx, 1000.0, vec![egui::Event::Text("tondre #MAI".into())]);
+        let vus = jouer(&mut a, &ctx, 1000.0, vec![]);
+        assert!(vus.iter().any(|v| v.0 == "son-et-jardin"), "la suite se voit");
+        jouer(&mut a, &ctx, 1000.0, touche(Key::Tab));
+        assert_eq!(a.new_text, "tondre #MAIson-et-jardin ");
+        jouer(&mut a, &ctx, 1000.0, vec![egui::Event::Text("demain".into())]);
+        jouer(&mut a, &ctx, 1000.0, touche(Key::Enter));
+        let t = a.data.tasks.first().unwrap();
+        assert_eq!((t.title.as_str(), t.list, a.data.lists.len()), ("tondre", l, 2));
+        assert_eq!([a.fin_de_liste("x #"), a.fin_de_liste("x #zzz"), a.fin_de_liste("#mai x")], [None, None, None]);
+    }
+
+    /// Q7 : Alt+↑ déplace l'étape où l'on écrit, et le curseur la suit.
+    #[test]
+    fn deplacer_une_etape() {
+        let mut a = app("etapes");
+        let id = a.add_parsed("t", View::List(DEFAULT_LIST)).unwrap();
+        a.data.get_mut(id).unwrap().steps = ["a", "b", "c"].map(|s| Step { title: s.into(), done: false }).to_vec();
+        (a.view, a.sel, a.focus_new) = (View::List(DEFAULT_LIST), Some(id), false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        let champ = |i: usize| Id::unique(("d-etape-txt", id, i));
+        ctx.memory_mut(|m| m.request_focus(champ(2)));
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        let alt = |k| vec![egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT }];
+        let ordre = |a: &App| a.data.get(id).unwrap().steps.iter().map(|s| s.title.clone()).collect::<String>();
+        for (k, attendu, place) in [(Key::ArrowUp, "acb", 1), (Key::ArrowUp, "cab", 0), (Key::ArrowUp, "cab", 0), (Key::ArrowDown, "acb", 1)] {
+            jouer(&mut a, &ctx, 1000.0, alt(k));
+            jouer(&mut a, &ctx, 1000.0, vec![]);
+            assert_eq!(ordre(&a), attendu);
+            assert!(ctx.memory(|m| m.has_focus(champ(place))), "{attendu}");
+        }
+    }
+
+    /// Q3, Q8 : un geste vaut pour toutes les tâches choisies, et s'annule d'un coup.
+    #[test]
+    fn plusieurs_taches_a_la_fois() {
+        let mut a = app("choix");
+        a.view = View::List(DEFAULT_LIST);
+        let l = a.data.add_list("Ailleurs");
+        let mut ids: Vec<u64> = (0..5).map(|i| a.add_parsed(&format!("t{i}"), a.view).unwrap()).collect();
+        ids.reverse(); // ordre affiché
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        a.focus_new = false;
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        a.apply(Act::Select(ids[0]));
+        a.apply(Act::Choisir(ids[2], false));
+        assert_eq!(a.choix, [ids[0], ids[2]]);
+        a.apply(Act::Choisir(ids[2], false));
+        assert!(a.choix.is_empty() && a.sel == Some(ids[0]), "une seule : plus de choix");
+        a.apply(Act::Choisir(ids[2], true));
+        assert_eq!(a.choix, ids[..3]);
+        // l'une est déjà importante : toutes le deviennent
+        a.apply(Act::Star(ids[1]));
+        a.noter();
+        a.apply(Act::Tous(Geste::Etoile, ids[0]));
+        assert!(ids[..3].iter().all(|i| a.data.get(*i).unwrap().important));
+        a.undo(false);
+        assert_eq!(a.data.tasks.iter().filter(|t| t.important).count(), 1);
+        let demain = a.today + CDur::days(1);
+        a.apply(Act::Tous(Geste::Dater(Some(demain)), ids[0]));
+        a.apply(Act::Tous(Geste::Deplacer(l), ids[0]));
+        assert_eq!(a.data.tasks.iter().filter(|t| t.list == l && t.due == Some(demain)).count(), 3);
+        a.apply(Act::Tous(Geste::Dater(None), ids[4]));
+        assert_eq!(a.data.tasks.iter().filter(|t| t.due.is_some()).count(), 3, "hors du choix : elle seule");
+        a.set_view(View::List(l));
+        jouer(&mut a, &ctx, 1000.0, vec![]);
+        // Ctrl+A, puis Suppr, puis un seul Ctrl+Z
+        let ctrl = |k| vec![egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND | Modifiers::CTRL }];
+        jouer(&mut a, &ctx, 1000.0, ctrl(Key::A));
+        assert_eq!(a.choix.len(), 3);
+        jouer(&mut a, &ctx, 1000.0, touche(Key::Delete));
+        assert_eq!((a.data.tasks.len(), a.data.corbeille.len()), (2, 3));
+        jouer(&mut a, &ctx, 1000.0, ctrl(Key::Z));
+        assert_eq!((a.data.tasks.len(), a.data.corbeille.len()), (5, 0));
+        a.apply(Act::Tous(Geste::Dupliquer, ids[0]));
+        assert_eq!(a.data.tasks.len(), 6);
+        assert_eq!(a.sel, a.data.tasks.last().map(|t| t.id));
+    }
+
+    /// Q2 : une sauvegarde reprise garde les réglages, s'annule, et l'état d'avant reste sur le disque.
+    #[test]
+    fn reprendre_une_sauvegarde() {
+        let mut a = app("reprendre");
+        a.add_parsed("ancienne", View::List(DEFAULT_LIST));
+        let d = crate::export::dossier(&a.path);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("taches-2026-12-01.json"), serde_json::to_vec(&a.data).unwrap()).unwrap();
+        a.add_parsed("récente", View::List(DEFAULT_LIST));
+        a.data.settings.pomo_travail = 42;
+        a.noter();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        a.run(&ctx, "restaurer");
+        let vus = jouer(&mut a, &ctx, 1000.0, vec![]);
+        assert!(a.sauvegardes.as_ref().is_some_and(|v| v.len() == 1 && v[0].taches == 1) && !vus.is_empty());
+        let s = a.sauvegardes.take().unwrap().remove(0);
+        a.restaurer_sauvegarde(&s);
+        assert_eq!((a.data.tasks.len(), a.data.settings.pomo_travail), (1, 42));
+        let avant: Data = serde_json::from_slice(&std::fs::read(d.join("avant-restauration.json")).unwrap()).unwrap();
+        assert_eq!(avant.tasks.len(), 2);
+        assert_eq!(crate::fichier::sauvegardes(&a.path).len(), 1, "elle ne se mêle pas aux copies du jour");
+        a.undo(false);
+        assert_eq!(a.data.tasks.len(), 2);
+        // abîmée depuis : dit, et rien ne change
+        std::fs::write(&s.path, b"{\"tasks\":[").unwrap();
+        a.restaurer_sauvegarde(&s);
+        assert_eq!(a.data.tasks.len(), 2);
     }
 
     /// L'ordre affiché est gardé d'une image à l'autre : il doit suivre chaque changement, et la

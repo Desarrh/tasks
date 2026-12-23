@@ -2,6 +2,7 @@
 //! premier donne une liste vide. Tant que le fichier n'a pas été lu, rien n'est écrit.
 
 use crate::model::{DATA_VERSION, Data, Jetee, Settings, Task};
+use chrono::NaiveTime;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use socle::tr;
@@ -34,15 +35,26 @@ pub fn lire(path: &Path) -> Lecture {
 pub fn langue(path: &Path) -> String {
     #[derive(serde::Deserialize, Default)]
     #[serde(default)]
-    struct Reglages {
-        langue: String,
-    }
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
     struct Fichier {
         settings: Reglages,
     }
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Fichier>(&b).ok()).unwrap_or_default().settings.langue
+    #[derive(serde::Deserialize)]
+    #[serde(default)]
+    struct Reglages {
+        langue: String,
+        heure_matin: NaiveTime,
+        heure_soir: NaiveTime,
+        heure_rappel: NaiveTime,
+    }
+    impl Default for Reglages {
+        fn default() -> Self {
+            let s = crate::model::Settings::default();
+            Reglages { langue: s.langue, heure_matin: s.heure_matin, heure_soir: s.heure_soir, heure_rappel: s.heure_rappel }
+        }
+    }
+    let r = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Fichier>(&b).ok()).unwrap_or_default().settings;
+    crate::nlp::regler_heures(r.heure_matin, r.heure_soir, r.heure_rappel);
+    r.langue
 }
 
 /// Le fichier n'est pas lisible : l'appli ne montre et n'écrit rien tant que ce n'est pas réglé.

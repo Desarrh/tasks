@@ -126,11 +126,34 @@ pub struct Settings {
     pub widget_pos: Option<(i32, i32)>,
     /// recherche de mises à jour (socle)
     pub maj: socle::ui::maj::Reglages,
+    /// taille et place de la fenêtre principale à la dernière fermeture
+    pub fenetre: Option<Fenetre>,
+    /// ce que veulent dire « matin », « soir », et un rappel sans heure
+    pub heure_matin: NaiveTime,
+    pub heure_soir: NaiveTime,
+    pub heure_rappel: NaiveTime,
+}
+
+/// Rectangle hors agrandissement (repère de `GetWindowPlacement`), et agrandie ou non.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Fenetre {
+    pub rect: [i32; 4],
+    pub agrandie: bool,
+}
+
+pub const fn heure(h: u32) -> NaiveTime {
+    NaiveTime::from_hms_opt(h, 0, 0).unwrap()
 }
 
 /// Apparence de départ : le registre sur fond uni (maquette A), accent de l'appli.
 pub fn apparence_defaut() -> socle::theme::Apparence {
     socle::theme::Apparence { fond: Some(socle::theme::fond::Fond::default()), accent: socle::theme::ModeAccent::Appli, ..Default::default() }
+}
+
+/// Nom de liste en un seul mot, écrit après « # » : lettres et chiffres, le reste devient un tiret.
+pub fn mot_dise(nom: &str) -> String {
+    socle::fuzzy::fold(nom).split(|c: char| !c.is_alphanumeric()).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("-")
 }
 
 impl Default for Settings {
@@ -148,6 +171,10 @@ impl Default for Settings {
             widget_plein_ecran: true,
             widget_pos: None,
             maj: Default::default(),
+            fenetre: None,
+            heure_matin: heure(9),
+            heure_soir: heure(19),
+            heure_rappel: heure(9),
         }
     }
 }
@@ -274,10 +301,13 @@ impl Data {
         if l.id == DEFAULT_LIST && l.name == "Tâches" { tr!("Tâches") } else { &l.name }
     }
     /// Liste par nom, enregistré ou affiché, sans accents ni casse.
+    /// Liste de ce nom, aux accents et majuscules près ; `#maison-et-jardin` trouve « Maison et jardin ».
     pub fn find_list(&self, name: &str) -> Option<u64> {
-        let f = socle::fuzzy::fold(name);
-        let is = |n: &str| socle::fuzzy::fold(n) == f;
-        self.lists.iter().find(|l| is(&l.name) || is(self.list_label(l))).map(|l| l.id)
+        let trouver = |forme: fn(&str) -> String| {
+            let f = forme(name);
+            self.lists.iter().find(|l| forme(&l.name) == f || forme(self.list_label(l)) == f).map(|l| l.id)
+        };
+        trouver(socle::fuzzy::fold).or_else(|| trouver(mot_dise))
     }
     fn fresh_id(&mut self) -> u64 {
         let id = self.next_id.max(2);
@@ -666,6 +696,19 @@ impl Data {
         }
     }
 
+    /// Copie d'une tâche, juste au-dessus d'elle : à faire, étapes décochées, hors de la série.
+    pub fn dupliquer(&mut self, id: u64, now: NaiveDateTime) -> Option<u64> {
+        let mut t = self.get(id)?.clone();
+        (t.id, t.created, t.touched) = (self.fresh_id(), now, now);
+        (t.done_at, t.count, t.spent, t.spawned, t.avant_report) = (None, 0, 0, None, None);
+        t.steps.iter_mut().for_each(|s| s.done = false);
+        t.reminded |= t.remind.is_some_and(|r| r <= now);
+        let neuve = t.id;
+        self.tasks.push(t);
+        self.reorder(neuve, id);
+        Some(neuve)
+    }
+
     /// Change une tâche de liste ; elle arrive en haut.
     pub fn move_to(&mut self, id: u64, list: u64) {
         let order = self.tasks.iter().filter(|t| t.list == list).map(|t| t.order).max().unwrap_or(0) + 1;
@@ -1048,6 +1091,36 @@ mod tests {
         assert!(d.get(id).unwrap().is_done() && d.tasks.len() == 2);
         d.ajouter_etape(id, " b ", at(25, 10));
         assert_eq!((ouverte(&d).id, ouverte(&d).steps.len(), d.tasks.len()), (id, 2, 1));
+    }
+
+    #[test]
+    fn dupliquer_une_serie_entamee() {
+        let j = |d: u32| at(d, 0).date();
+        let (mut d, id) = serie("tous les jours", j(25), Some(at(25, 9)), at(25, 8));
+        d.ajouter_etape(id, "a", at(25, 8));
+        d.toggle_step(id, 0, at(25, 8));
+        d.toggle(id, at(25, 10));
+        let c = d.dupliquer(id, at(25, 11)).unwrap();
+        let t = d.get(c).unwrap().clone();
+        assert!(!t.is_done() && !t.steps[0].done && t.spawned.is_none() && t.reminded, "copie à faire, sans rappel passé");
+        assert_eq!((t.due, t.title.as_str()), (Some(j(25)), "x"));
+        // décocher l'original retire sa suite, pas la copie
+        d.toggle(id, at(25, 12));
+        assert!(d.get(c).is_some() && d.tasks.len() == 2);
+    }
+
+    #[test]
+    fn liste_a_plusieurs_mots() {
+        let mut d = Data::default();
+        let l = d.add_list("Maison & jardin d'été");
+        assert_eq!(mot_dise("Maison & jardin d'été"), "maison-jardin-d-ete");
+        for s in ["Maison & jardin d'été", "maison-jardin-d-ete", "Maison-jardin-d-été", "MAISON_JARDIN_D_ETE"] {
+            assert_eq!(d.find_list(s), Some(l), "{s}");
+        }
+        assert_eq!(d.find_list("maison"), None);
+        // le nom exact passe avant la forme avec tirets
+        let e = d.add_list("maison-jardin-d-ete");
+        assert_eq!(d.find_list("maison-jardin-d-ete"), Some(e));
     }
 
     #[test]

@@ -348,6 +348,7 @@ Reprendre où j'en étais = Resume where I left off
 
 # --- Fichier de tâches illisible ou occupé ---
 Fichier de tâches illisible = Task file unreadable
+Sauvegarde illisible = Backup unreadable
 Fichier de tâches occupé = Task file in use
 Il est gardé tel quel. = It is kept as is.
 Un autre programme le tient. Nouvel essai chaque seconde. = Another program holds it. Retrying every second.
@@ -359,3 +360,15 @@ copie impossible = copy failed
 contenu inattendu = unexpected content
 {n} valeur illisible laissée de côté, copie gardée|{n} valeurs illisibles laissées de côté, copie gardée = {n} unreadable value skipped, copy kept|{n} unreadable values skipped, copy kept
 Ajoutée à {l} = Added to {l}
+{n} tâches supprimées = {n} tasks deleted
+{n} tâches déplacées vers {l} = {n} tasks moved to {l}
+{n} tâches ajoutées = {n} tasks added
+Sauvegarde reprise = Backup restored
+Dupliquer = Duplicate
+Dupliquer   Ctrl+Maj+D = Duplicate   Ctrl+Shift+D
+Choisir plusieurs tâches = Select several tasks
+Restaurer une sauvegarde… = Restore a backup…
+Lundi = Monday
+Heures = Times
+Matin = Morning
+Soir = Evening

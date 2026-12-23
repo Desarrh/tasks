@@ -14,7 +14,7 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 |---|---|
 | Langage | Rust, édition 2024 |
 | Interface | egui 0.37 + winit 0.30, rendu CPU (`softbuffer` + `hdrshot-egui-backend`), comme Mémoire et l'Explorateur |
-| Socle | `socle` v0.7.5 (feature `habillage` : thème Sombre / Clair / Comme Windows, fond d'image, verre réglable jusqu'à 0 %, flou du verre réglable jusqu'à net, jamais de contour ni de halo autour du texte, identité `TACHES` ; fenêtres posées par-dessus — Ctrl+K, aide, réglages — toujours opaques : `Palette::popup`) : `i18n` (français / anglais), `ui` (thème, icônes, palette Ctrl+K, aide F1, toasts, champ de recherche, modale), `fuzzy`, `keys`, `settings` (lecture tolérante), `paths::write_atomic`, `crash`, `instance`, `testmode` |
+| Socle | `socle` v0.8.1 (feature `habillage` : thème Sombre / Clair / Comme Windows, fond d'image, verre réglable jusqu'à 0 %, flou du verre réglable jusqu'à net, jamais de contour ni de halo autour du texte, identité `TACHES` ; fenêtres posées par-dessus — Ctrl+K, aide, réglages — toujours opaques : `Palette::popup`) : `i18n` (français / anglais), `ui` (thème, icônes, palette Ctrl+K, aide F1, toasts, champ de recherche, modale), `fuzzy`, `keys`, `settings` (lecture tolérante), `paths::write_atomic`, `crash`, `instance`, `testmode` |
 | Dates | `chrono` (heure locale, sérialisation ISO) |
 | Sons | synthèse maison en WAV mémoire, `PlaySoundW` (`SND_MEMORY` + `SND_ASYNC`) |
 | Windows | `windows-sys` 0.61 : zone de notification (`Shell_NotifyIconW`, notifications `NIF_INFO`), registre `Run`, `PlaySoundW` |
@@ -42,17 +42,27 @@ Refaire Microsoft To Do en Rust, plus rapide, local, avec des QoL. Dépôt publi
 
 **Flux** : le dessin collecte des `Act`, appliquées après l'image. `tick()` tourne même fenêtre cachée : rappels, phases du pomodoro, passage à minuit (Ma journée et compteurs), enregistrement. La boucle dort jusqu'au prochain évènement utile (rappel, minuit, seconde du pomodoro, écriture), sans sondage.
 
-**Données** : un seul fichier `%APPDATA%\Tasks\taches.json` (`TACHES_DIR` pour les essais), écrit après 400 ms de calme (3 s au plus) sur un thread, en écriture atomique ; écriture immédiate à la fermeture et à l'arrêt de Windows (`WM_ENDSESSION`, qui attend la fin de l'écriture, 4 s au plus). Une écriture refusée est dite, puis réessayée toutes les 30 s.
+**Données** : un seul fichier `%APPDATA%\Tasks\taches.json` (`TACHES_DIR` pour les essais), écrit sans mise en page après 400 ms de calme (3 s au plus), préparé et écrit sur un thread, en écriture atomique ; écriture immédiate à la fermeture et à l'arrêt de Windows (socle 0.8.0 : `copper::ecouter` demande la même fermeture, Windows attend 4,5 s au plus). Une écriture refusée est dite, puis réessayée toutes les 30 s.
 
 **Lecture (v0.13.0, `src/fichier.rs`)** : trois cas distincts. Absent : première utilisation. Occupé (verrouillé, dossier absent) : l'appli attend et réessaie, sans rien écrire. Abîmé : rien n'est écrit tant que l'utilisateur n'a pas choisi (une sauvegarde, ou une liste vide) ; le fichier d'origine est d'abord copié en `.AAAA-MM-JJ-HHMMSS.bad`. Une valeur inconnue (fichier d'une version plus récente) ne coûte qu'elle-même. En ligne de commande : erreur et code 2, jamais une liste vide.
 
 **Sauvegardes (v0.11.0)** : `export::ecrire` copie l'ancien contenu en `sauvegardes\taches-AAAA-MM-JJ.json` avant la première écriture du jour (fenêtre et ligne de commande), garde les 14 plus récentes, ignore un fichier abîmé.
+
+**Restaurer (v0.14.0)** : Ctrl+K « Restaurer une sauvegarde… » reprend tâches, listes et corbeille, pas les réglages ; Ctrl+Z revient en arrière, et l'état d'avant reste dans `sauvegardes\avant-restauration.json`.
 
 **Corbeille (v0.11.0)** : `Data.corbeille` (`Jetee` : une tâche, ou une liste et ses tâches), vidée après 30 jours par `roll`.
 
 **Annulation** : `Historique` garde une copie des tâches ; après chaque action (`App::noter`, en fin d'image et au début de `tick`), les tâches qui diffèrent deviennent un pas (100 au plus, une frappe continue = un pas). Toute nouvelle action est donc annulable sans code de plus. Minuit et les rappels notifiés sont absorbés, pas annulables ; le temps de pomodoro survit à une annulation. Rien n'est gardé après la fermeture.
 
 **Saisie (v0.13.0)** : un mot ordinaire (« matin », « annuel », « 24/7 ») n'est une consigne que si ses voisins le confirment ; une deuxième date reste dans le titre ; les mots de liaison partent avec la date. `src/phrases.txt` : 200 phrases de tous les jours, toutes vérifiées par `phrases_de_tous_les_jours` (0.12.0 : 60 justes sur les 152 premières).
+
+**Liste (v0.14.0)** : `App::affiche` garde l'ordre affiché et les comptes du rail, recalculés par `ranger` seulement quand `generation`, le jour, la vue ou la recherche changent (ou quand une tâche cochée descend). Toute modification de `data` doit donc passer par `touch()`. Seules les lignes visibles sont dessinées ; les autres ne prennent que leur place.
+
+**Mémoire (v0.14.0)** : fenêtre cachée, `Runner::liberer` rend la surface et les images du rendu ; les polices de Windows sont projetées (`projeter`), donc partagées et non comptées dans l'appli.
+
+**Plusieurs tâches** : `App::choix` (vide s'il n'y en a qu'une), `Act::Tous(Geste, id)` applique un geste à tout le choix si `id` en fait partie ; un seul Ctrl+Z l'annule.
+
+**Heures** : « matin », « soir », rappel sans heure : `Settings.heure_*`, donnés à `nlp` par `regler_heures` (au démarrage, aux réglages, et par `fichier::langue` en ligne de commande).
 
 **Report** : `Task.avant_report` garde l'échéance et le rappel d'origine d'une série, qui repart de là. Un rappel garde son écart en jours avec l'échéance (« la veille à 20 h »).
 
@@ -88,7 +98,7 @@ Fond uni par défaut (comme la maquette) ; une image se choisit dans Réglages �
 
 ## 6. Fonctionnalités
 
-Testé par `cargo test` (95 tests : saisie naturelle FR/EN, récurrences (tableau de dates et de phrases), sons, règles du modèle, pomodoro, annulation, rendu complet sans fenêtre de 300 tâches dans toutes les vues). Vérifié par capture invisible : Ma journée, détail avec étapes une à une et aperçu de saisie, suggestions, Planifié.
+Testé par `cargo test` (105 tests : saisie naturelle FR/EN, récurrences (tableau de dates et de phrases), sons, règles du modèle, pomodoro, annulation, rendu complet sans fenêtre de 300 tâches dans toutes les vues). Vérifié par capture invisible : Ma journée, détail avec étapes une à une et aperçu de saisie, suggestions, Planifié.
 
 Mesures (i9-9900K, release) :
 - exe 6,6 Mo ;
@@ -139,6 +149,8 @@ Mesures (i9-9900K, release) :
 **Rappels et veille (v0.11.0)** : les attentes de Windows ne comptent pas le temps de veille. La fenêtre de l'icône reçoit `WM_POWERBROADCAST` (reprise) et `WM_TIMECHANGE`, et réveille la boucle : un rappel échu pendant la veille arrive au retour. Un rappel échu avant que l'icône existe attend qu'elle soit là.
 
 **Thème partagé (v0.10.3, socle v0.7.2)** : `hab.debut` adopte le thème partagé ou importé ; fenêtre cachée, `Runner::maj_en_cache` l'appelle (`App::habillage_cache`) à chaque réveil, après une image à vide qui donne ses polices à egui (ses textures sont gardées pour la première vraie image). Le widget prend palette, accent, police, coins et taille du texte de `hab` (jamais de la dernière image). Le vieux réglage `sombre` n'est plus converti par-dessus un thème reçu (`partage_vu`).
+
+**Exe à livrer** : compiler avec `RUSTFLAGS='--remap-path-prefix=C:\Users\<nom>\.cargo=cargo --remap-path-prefix=C:\Users\<nom>=~ --remap-path-prefix=J:\Personnel\Dev\Copper=copper'`, sinon Rust y laisse le nom d'utilisateur Windows (688 fois jusqu'à la 0.13.0) ; vérifier avec `grep -a -o -i 'Users.<nom>' Tasks.exe | wc -l`.
 
 **Publication** : joindre `SHA256SUMS` (écrit par `..\outils\sommes.ps1 Tasks.exe Taches.exe <zip>`) à la même commande `gh release create` que l'exe, sa copie `Taches.exe` et le zip ; les noms ne changent pas (les anciennes versions passent par l'API et `digest`). Essai de la vraie mise à jour : `cargo test -- --ignored essai_maj_reelle` avec `HTTPS_PROXY` et `python ..\outils\github-sans-api.py <port>`.
 

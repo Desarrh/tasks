@@ -7,6 +7,7 @@ use crate::model::Reset;
 use crate::recur::{Kind as RKind, OUVRES, Recur};
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -47,15 +48,44 @@ enum Moment {
     Soir,
 }
 
+/// Matin, soir, rappel sans heure : réglables, en minutes depuis minuit.
+static HEURES: [AtomicU32; 3] = [AtomicU32::new(9 * 60), AtomicU32::new(19 * 60), AtomicU32::new(9 * 60)];
+
+pub fn regler_heures(matin: NaiveTime, soir: NaiveTime, rappel: NaiveTime) {
+    for (a, h) in HEURES.iter().zip([matin, soir, rappel]) {
+        a.store(h.num_seconds_from_midnight() / 60, Ordering::Relaxed);
+    }
+}
+
+fn reglee(i: usize) -> NaiveTime {
+    NaiveTime::from_num_seconds_from_midnight_opt(HEURES[i].load(Ordering::Relaxed) * 60, 0).unwrap_or_default()
+}
+
+pub fn heure_soir() -> NaiveTime {
+    reglee(1)
+}
+
+/// Heure d'un rappel donné sans heure.
+pub fn heure_rappel() -> NaiveTime {
+    reglee(2)
+}
+
 impl Moment {
     fn heure(self) -> NaiveTime {
-        let h = match self {
-            Moment::Matin => 9,
-            Moment::Midi => 12,
-            Moment::ApresMidi => 14,
-            Moment::Soir => 19,
-        };
-        NaiveTime::from_hms_opt(h, 0, 0).unwrap_or_default()
+        match self {
+            Moment::Matin => reglee(0),
+            Moment::Midi => crate::model::heure(12),
+            Moment::ApresMidi => crate::model::heure(14),
+            Moment::Soir => heure_soir(),
+        }
+    }
+}
+
+/// Une heure seule, dans un réglage : « 9 », « 9h30 », « 18:00 », "6pm".
+pub fn lire_heure(s: &str, now: NaiveDateTime) -> Option<NaiveTime> {
+    match s.trim().parse::<u32>() {
+        Ok(h) => NaiveTime::from_hms_opt(h, 0, 0),
+        Err(_) => parse_when(s, now)?.1,
     }
 }
 

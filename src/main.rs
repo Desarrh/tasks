@@ -80,6 +80,8 @@ struct Runner {
     amorce: Option<egui::TexturesDelta>,
     /// le rendu a été vidé pendant que la fenêtre était cachée
     polices_a_redonner: bool,
+    /// elle était agrandie à la dernière fermeture : à refaire à la première ouverture
+    agrandir: bool,
     /// séquence à capturer (`TACHES_SEQUENCE`, feature `capture`)
     #[cfg(feature = "capture")]
     seq: Option<capture::Seq>,
@@ -118,6 +120,55 @@ fn hwnd_of(w: &Window) -> isize {
     match w.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
         _ => 0,
+    }
+}
+
+/// Taille et place de la fenêtre hors agrandissement, même réduite ou agrandie.
+fn placement(h: isize) -> Option<model::Fenetre> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, IsZoomed, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED};
+    unsafe {
+        let mut w: WINDOWPLACEMENT = std::mem::zeroed();
+        w.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(h as _, &mut w) == 0 {
+            return None;
+        }
+        let r = w.rcNormalPosition;
+        Some(model::Fenetre { rect: [r.left, r.top, r.right, r.bottom], agrandie: IsZoomed(h as _) != 0 || w.flags & WPF_RESTORETOMAXIMIZED != 0 })
+    }
+}
+
+/// Remet la fenêtre, encore cachée, où elle était, ou dans l'écran le plus proche si sa barre de
+/// titre ne serait plus sur aucun (Windows ne le fait que pour une fenêtre visible).
+fn placer(h: isize, f: &model::Fenetre) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SetWindowPlacement, WINDOWPLACEMENT};
+    let [mut left, mut top, mut right, mut bottom] = f.rect;
+    let (w, h_) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    if w < 200 || h_ < 200 {
+        return;
+    }
+    unsafe {
+        let titre = RECT { left: left + 60, top, right: right - 60, bottom: top + 30 };
+        if MonitorFromRect(&titre, MONITOR_DEFAULTTONULL).is_null() {
+            let mut m: MONITORINFO = std::mem::zeroed();
+            m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(MonitorFromRect(&titre, MONITOR_DEFAULTTONEAREST), &mut m) == 0 {
+                return;
+            }
+            let e = m.rcWork;
+            (left, top) = (left.min(e.right - w).max(e.left), top.min(e.bottom - h_).max(e.top));
+            (right, bottom) = (left + w, top + h_);
+        }
+    }
+    // deux fois : arriver sur un écran d'une autre échelle change la taille
+    for _ in 0..2 {
+        unsafe {
+            let mut w: WINDOWPLACEMENT = std::mem::zeroed();
+            w.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            (w.showCmd, w.rcNormalPosition) = (SW_HIDE as u32, RECT { left, top, right, bottom });
+            SetWindowPlacement(h as _, &w);
+        }
     }
 }
 
@@ -298,10 +349,19 @@ impl Runner {
             }
     }
 
+    fn retenir_fenetre(&mut self) {
+        if let (true, Some(g), Some(a)) = (self.visible && !socle::testmode::enabled(), &self.gfx, self.app.as_mut())
+            && let Some(f) = placement(hwnd_of(&g.window)) {
+                a.set_fenetre(f);
+            }
+    }
+
     fn quit(&mut self) {
+        self.retenir_fenetre();
         if let Some(a) = self.app.as_mut()
             && a.flush().is_err()
-            && !self.quitter_quand_meme {
+            && !self.quitter_quand_meme
+            && !socle::arret::en_cours() {
                 // disque plein, fichier tenu par un autre programme : l'erreur est affichée
                 self.quitter_quand_meme = true;
                 return self.show();
@@ -358,14 +418,15 @@ impl Runner {
     }
 
     fn hide(&mut self) {
-        if let Some(g) = &self.gfx {
+        if self.gfx.is_some() {
             // sans icône dans la zone de notification, fermer = quitter (sinon l'app serait introuvable)
             if !tray::active() && !socle::testmode::enabled() {
                 return self.quit();
             }
-            if !socle::testmode::enabled() {
-                g.window.set_visible(false);
-            }
+        }
+        self.retenir_fenetre();
+        if let Some(g) = self.gfx.as_ref().filter(|_| !socle::testmode::enabled()) {
+            g.window.set_visible(false);
         }
         self.visible = false;
         self.liberer();
@@ -391,6 +452,9 @@ impl Runner {
         }
         if !socle::testmode::enabled() {
             g.window.set_visible(true);
+            if std::mem::take(&mut self.agrandir) {
+                g.window.set_maximized(true);
+            }
             g.window.set_minimized(false);
             g.window.focus_window();
         }
@@ -438,6 +502,10 @@ impl ApplicationHandler<UserEvent> for Runner {
             socle::theme::bureau::imposer(Some(Bureau { ecrans: vec![EcranBureau { rect: RectI::new(0, 0, 1920, 1080), image: Some(PathBuf::from(img)) }], mode: Ajustement::Remplir, couleur: 0x20_20_20 }));
         }
         let mut a = self.nouvelle_app(&window, &renderer);
+        if let Some(f) = a.data.settings.fenetre.filter(|_| !test) {
+            placer(hwnd_of(&window), &f);
+            self.agrandir = f.agrandie;
+        }
         a.on_args(&std::mem::take(&mut self.args));
         a.essai();
         // essais : `TACHES_WIDGET_CAPTURE=fichier.png` rend le widget sans fenêtre, sur une image
@@ -477,7 +545,9 @@ impl ApplicationHandler<UserEvent> for Runner {
                 }
                 self.hide();
             }
-            WindowEvent::RedrawRequested => self.paint(),
+            // cachée, elle ne se dessine plus : elle reprendrait la mémoire rendue par `liberer`
+            WindowEvent::RedrawRequested if self.visible => self.paint(),
+            WindowEvent::RedrawRequested => {}
             // fond « Windows » : il suit la fenêtre sur le bureau
             WindowEvent::Moved(_) if self.app.as_ref().is_some_and(|a| a.hab.suit_le_bureau()) => gfx.window.request_redraw(),
             _ => {
@@ -545,12 +615,6 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                 }
                 tray::Event::Reveil => {} // `about_to_wait` suit : rappels échus, jour suivant
-                tray::Event::Fin => {
-                    if let Some(a) = self.app.as_mut() {
-                        let _ = a.flush();
-                    }
-                    tray::fin_prete();
-                }
             },
             UserEvent::Petite(g) => self.petites.iter().filter(|p| p.genre == g).for_each(|p| p.window.request_redraw()),
             UserEvent::Quitter => self.quit(),
@@ -742,7 +806,7 @@ fn main() {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("boucle d’événements");
     let proxy = event_loop.create_proxy();
     if !test {
-        // Copper : fermeture demandée sur un autre fil ; enregistre et quitte sans question
+        // Copper, ou Windows qui s'arrête : fermeture demandée sur un autre fil ; enregistre et quitte
         let p = proxy.clone();
         socle::copper::ecouter(move || {
             let _ = p.send_event(UserEvent::Quitter);
@@ -765,8 +829,42 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Default::default(), echec_dit: false, quitter_quand_meme: false, amorce: None, polices_a_redonner: false, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
+    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Default::default(), echec_dit: false, quitter_quand_meme: false, amorce: None, polices_a_redonner: false, agrandir: false, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
     let _ = event_loop.run_app(&mut runner);
+}
+
+#[cfg(test)]
+mod tests_fenetre {
+    use super::{placement, placer};
+    use crate::model::Fenetre;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW};
+
+    /// Une vraie fenêtre, jamais montrée.
+    #[test]
+    fn fenetre_remise_a_sa_place() {
+        let classe: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, classe.as_ptr(), std::ptr::null(), WS_OVERLAPPEDWINDOW, 0, 0, 900, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) as isize;
+            assert!(h != 0);
+            let f = Fenetre { rect: [40, 60, 440, 760], agrandie: false };
+            placer(h, &f);
+            assert_eq!(placement(h), Some(f));
+            placer(h, &Fenetre { rect: [1, 1, 20, 20], agrandie: false });
+            assert_eq!(placement(h), Some(f), "taille absurde ignorée");
+            // écran débranché : ramenée dans un écran présent, à la même taille
+            placer(h, &Fenetre { rect: [30000, 30000, 30400, 30700], agrandie: false });
+            let [left, top, right, bottom] = placement(h).unwrap().rect;
+            assert_eq!((right - left, bottom - top), (400, 700));
+            assert!(!MonitorFromRect(&RECT { left, top, right, bottom: top + 30 }, MONITOR_DEFAULTTONULL).is_null(), "{left} {top}");
+            // seul le bas dépasserait à l'écran : la barre de titre reste à portée
+            placer(h, &Fenetre { rect: [40, -500, 440, 200], agrandie: false });
+            assert!(placement(h).unwrap().rect[1] >= 0);
+            assert_eq!(IsWindowVisible(h as _), 0, "jamais montrée");
+            DestroyWindow(h as _);
+        }
+    }
 }
 
 #[cfg(test)]

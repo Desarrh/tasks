@@ -20,8 +20,6 @@ pub enum Event {
     Quit,
     /// sortie de veille ou heure changée : les rappels prévus entre-temps sont dus
     Reveil,
-    /// Windows s'arrête ou la session se ferme : enregistrer, puis `fin_prete`
-    Fin,
     /// session verrouillée, ou PC mis en veille
     Absent { verrou: bool },
     Deverrouille,
@@ -63,16 +61,6 @@ fn send(e: Event) {
         && let Some(f) = s.as_ref() {
             f(e);
         }
-}
-
-/// Windows arrête le processus dès que ses fenêtres ont répondu : celle-ci attend l'enregistrement.
-static FIN: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
-
-pub fn fin_prete() {
-    if let Ok(mut f) = FIN.0.lock() {
-        *f = true;
-        FIN.1.notify_all();
-    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -200,13 +188,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_POWERBROADCAST if wp as u32 == PBT_APMSUSPEND => {
             send(Event::Absent { verrou: false });
             1
-        }
-        WM_ENDSESSION if wp != 0 => {
-            send(Event::Fin);
-            if let Ok(f) = FIN.0.lock() {
-                let _ = FIN.1.wait_timeout_while(f, std::time::Duration::from_secs(4), |f| !*f);
-            }
-            0
         }
         WM_WTSSESSION_CHANGE => {
             match wp as u32 {
@@ -347,14 +328,6 @@ mod tests {
                 Event::Absent { verrou: true } => "verrou",
                 Event::Absent { .. } => "veille",
                 Event::Deverrouille => "retour",
-                Event::Fin => {
-                    // l'appli enregistre sur un autre fil, puis libère l'arrêt
-                    std::thread::spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(80));
-                        fin_prete();
-                    });
-                    "fin"
-                }
                 _ => "autre",
             });
         }));
@@ -364,13 +337,8 @@ mod tests {
             wndproc(std::ptr::null_mut(), WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as WPARAM, 0);
             wndproc(std::ptr::null_mut(), WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as WPARAM, 0);
             wndproc(std::ptr::null_mut(), WM_POWERBROADCAST, PBT_APMSUSPEND as WPARAM, 0);
-            // arrêt annulé : rien ; arrêt réel : la fenêtre ne répond qu'une fois l'enregistrement fait
-            wndproc(std::ptr::null_mut(), WM_ENDSESSION, 0, 0);
-            let t = std::time::Instant::now();
-            wndproc(std::ptr::null_mut(), WM_ENDSESSION, 1, 0);
-            assert!((60..2000).contains(&t.elapsed().as_millis()), "{:?}", t.elapsed());
         }
         *SINK.lock().unwrap() = None;
-        assert_eq!(rx.iter().collect::<Vec<_>>(), ["reveil", "reveil", "verrou", "retour", "veille", "fin"]);
+        assert_eq!(rx.iter().collect::<Vec<_>>(), ["reveil", "reveil", "verrou", "retour", "veille"]);
     }
 }

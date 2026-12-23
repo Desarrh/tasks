@@ -270,7 +270,7 @@ fn modifier(d: &mut Data, id: u64, args: &[String], now: NaiveDateTime) -> Resul
                     "--debut" => t.debut = if rien(v) { None } else { Some(date(v, now)?.0) },
                     "--rappel" => {
                         let r = if rien(v) { None } else { Some(date(v, now)?) };
-                        t.rappeler(r.map(|(j, h)| j.and_time(h.unwrap_or(app::nine()))));
+                        t.rappeler(r.map(|(j, h)| j.and_time(h.unwrap_or_else(nlp::heure_rappel))));
                     }
                     "--important" => t.important = oui_non(v)?,
                     "--ma-journee" => t.my_day = oui_non(v)?.then_some(today),

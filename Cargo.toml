@@ -1,6 +1,6 @@
 [package]
 name = "taches"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 description = "Gestionnaire de tâches local pour Windows, inspiré de Microsoft To Do, en Rust"
 license = "GPL-3.0-or-later"
@@ -20,7 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
-socle = { git = "https://github.com/Desarrh/socle", tag = "v0.7.5", default-features = false, features = ["ui", "settings", "crash", "instance", "testmode", "habillage", "update"] }
+socle = { git = "https://github.com/Desarrh/socle", tag = "v0.8.1", default-features = false, features = ["ui", "settings", "crash", "instance", "testmode", "habillage", "update"] }
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell", "Win32_Media_Audio", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Accessibility",
@@ -36,8 +36,8 @@ capture = []
 opt-level = 2
 
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
 strip = true
 
 [build-dependencies]

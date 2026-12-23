@@ -169,6 +169,19 @@ fn champ_liens(ui: &mut Ui, zone: Rect, id: Id, texte: &mut String, font: FontId
     resp
 }
 
+/// Lignes d'un texte collé, sans puces, cases ni lignes vides.
+fn lignes_collees(s: &str) -> impl Iterator<Item = &str> {
+    s.lines()
+        .map(|l| {
+            let mut l = l.trim();
+            for puce in ["- ", "* ", "• ", "[ ] ", "[x] ", "☐ "] {
+                l = l.strip_prefix(puce).unwrap_or(l).trim_start();
+            }
+            l
+        })
+        .filter(|l| !l.is_empty())
+}
+
 /// Titre d'un groupe d'échéance (`App::rang`).
 fn nom_groupe(rang: u8) -> &'static str {
     match rang {
@@ -215,6 +228,9 @@ impl App {
             && self.data.get(t).is_none() {
                 self.sel = None;
             }
+        if self.sel.is_none_or(|s| !self.choix.contains(&s)) || self.choix.iter().any(|i| self.data.get(*i).is_none()) {
+            self.choix.clear();
+        }
         if self.step_for.is_some() && self.step_for != self.sel {
             self.poser_etape();
         }
@@ -225,7 +241,7 @@ impl App {
             self.run(&ctx, &id);
         }
         socle::ui::help_window(&ctx, &self.pal, &mut self.help, &cmds);
-        let modal = self.palette.is_open() || self.help || self.settings_open || self.confirm_delete_list.is_some();
+        let modal = self.palette.is_open() || self.help || self.settings_open || self.confirm_delete_list.is_some() || self.sauvegardes.is_some();
         if !modal {
             self.keys(&ctx);
             self.hab.gerer_depot(&ctx);
@@ -235,6 +251,9 @@ impl App {
         }
         if let Some(l) = self.confirm_delete_list {
             self.confirm_list_ui(&ctx, l);
+        }
+        if self.sauvegardes.is_some() {
+            self.sauvegardes_ui(&ctx);
         }
         let pal = self.pal;
         let mut acts: Vec<Act> = Vec::new();
@@ -294,7 +313,9 @@ impl App {
             && let (Some(pos), Some(t)) = (ctx.pointer_latest_pos(), self.data.get(d.0)) {
                 egui::Area::new(Id::unique("glisse")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(14.0, 6.0)).interactable(false).show(&ctx, |ui| {
                     Frame::new().fill(self.hab.palette_base().surface).stroke(Stroke::new(1.0, pal.accent)).corner_radius(cr(6.0)).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
-                        ui.label(RichText::new(&t.title).color(pal.text));
+                        let k = self.groupe(d.0).len();
+                        let s = if k > 1 { tr!("{n} tâche|{n} tâches", n = k) } else { t.title.clone() };
+                        ui.label(RichText::new(s).color(pal.text));
                     });
                 });
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -545,7 +566,7 @@ impl App {
                     resp.dnd_set_drag_payload(DragList(id));
                 }
                 if let Some(d) = resp.dnd_release_payload::<DragTask>() {
-                    acts.push(Act::MoveTo(d.0, id));
+                    acts.push(Act::Tous(Geste::Deplacer(id), d.0));
                 }
                 if let Some(d) = resp.dnd_release_payload::<DragList>()
                     && d.0 != id {
@@ -816,6 +837,35 @@ impl App {
     fn add_field(&mut self, ui: &mut Ui, at: Rect, n: NaiveDateTime, rapide: bool) -> f32 {
         let p = self.pal;
         let id = Id::unique("ajout");
+        let ecrit = ui.memory(|m| m.has_focus(id));
+        let vue = if rapide { View::List(DEFAULT_LIST) } else { self.view };
+        // plusieurs lignes collées : une tâche chacune, dans le même ordre
+        let colle = ui.input_mut(|i| {
+            let k = i.events.iter().position(|e| ecrit && matches!(e, egui::Event::Paste(s) if lignes_collees(s).count() > 1))?;
+            if let egui::Event::Paste(s) = i.events.remove(k) { Some(s) } else { None }
+        });
+        if let Some(s) = colle {
+            let v: Vec<&str> = lignes_collees(&s).collect();
+            for l in v.iter().rev() {
+                if self.add_parsed(l, vue).is_none() {
+                    // rien qu'une date : gardée telle quelle plutôt que perdue
+                    self.data.add_task(if let View::List(l) = vue { l } else { DEFAULT_LIST }, l, n);
+                    self.touch();
+                }
+            }
+            self.toasts.ok(tr!("{n} tâches ajoutées", n = v.len()));
+            self.saisie_ouverte &= !rapide;
+        }
+        // « #cou » : la liste « Courses » se propose, Tab l'accepte
+        let au_bout = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()).is_some_and(|c| c.is_empty() && usize::from(c.primary.index) == self.new_text.chars().count());
+        let fin = (ecrit && au_bout).then(|| self.fin_de_liste(&self.new_text)).flatten();
+        if let Some(f) = fin.as_ref().filter(|_| ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))) {
+            self.new_text.push_str(f);
+            self.new_text.push(' ');
+            let mut s = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            s.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(self.new_text.chars().count()))));
+            egui::TextEdit::store_state(ui.ctx(), id, s);
+        }
         let parsed = (!self.new_text.trim().is_empty()).then(|| nlp::parse(&self.new_text, n));
         let mut bits: Vec<String> = Vec::new();
         if let Some(parsed) = &parsed {
@@ -871,9 +921,14 @@ impl App {
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let te = Rect::from_min_max(pos2(ir.left() + 34.0, ir.top() + 9.0), pos2(ir.right() - 14.0, ir.top() + 31.0));
+        let suite = self.new_text.rsplit(char::is_whitespace).next().filter(|m| m.starts_with('#')).and(fin);
+        if let Some(s) = &suite {
+            let w = ui.painter().layout_no_wrap(self.new_text.clone(), font.clone(), p.text).size().x;
+            texte_max(ui, pos2(te.left() + w, te.top() + 9.0), Align2::LEFT_CENTER, s, font.clone(), p.muted, te.width() - w);
+        }
         let r = ui.place(
             te,
-            egui::TextEdit::singleline(&mut self.new_text).id(id).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("Ajouter une tâche")).color(p.muted)).font(font).layouter(&mut layouter),
+            egui::TextEdit::singleline(&mut self.new_text).lock_focus(suite.is_some()).id(id).frame(Frame::NONE).margin(Margin::ZERO).hint_text(RichText::new(tr!("Ajouter une tâche")).color(p.muted)).font(font).layouter(&mut layouter),
         );
         let mut submitted = false;
         if rapide && !r.has_focus() && !r.lost_focus() {
@@ -899,7 +954,6 @@ impl App {
         }
         if submitted {
             let text = std::mem::take(&mut self.new_text);
-            let vue = if rapide { View::List(DEFAULT_LIST) } else { self.view };
             match self.add_parsed(&text, vue) {
                 Some(id) if rapide => {
                     self.toasts.ok(tr!("Ajoutée : {t}", t = self.data.get(id).map_or("", |t| t.title.as_str())));
@@ -915,6 +969,17 @@ impl App {
             }
         }
         ir.bottom()
+    }
+
+    /// Ce qui manque au « #mot » en fin de texte pour nommer une liste existante.
+    pub(super) fn fin_de_liste(&self, texte: &str) -> Option<String> {
+        let debut = texte.rsplit(char::is_whitespace).next()?.strip_prefix('#').filter(|d| !d.is_empty())?;
+        if self.data.find_list(debut).is_some() {
+            return None;
+        }
+        let plie = socle::fuzzy::fold(debut).replace('_', "-");
+        let noms = self.data.lists.iter().map(|l| mot_dise(self.data.list_label(l)));
+        noms.filter_map(|n| n.strip_prefix(&plie).filter(|r| !r.is_empty()).map(str::to_string)).next()
     }
 
     /// Saisie rapide : le champ d'ajout seul, dans sa petite fenêtre. Rend la hauteur du contenu.
@@ -1154,7 +1219,7 @@ impl App {
             ui.scroll_to_rect(row, None);
         }
         let drop_here = matches!(self.view, View::List(_)) && r.dnd_hover_payload::<DragTask>().is_some_and(|d| d.0 != id);
-        if sel {
+        if sel || self.choix.contains(&id) {
             ui.painter().rect_filled(row, cr(4.0), p.sel_bg);
         } else if r.hovered() {
             ui.painter().rect_filled(row, cr(4.0), p.hover_bg);
@@ -1268,7 +1333,8 @@ impl App {
         trait_h(ui, g.mx0, g.mx1, row.bottom(), p.soft);
         // interactions de la ligne
         if r.clicked() {
-            acts.push(Act::Select(id));
+            let m = ui.input(|i| i.modifiers);
+            acts.push(if m.command || m.shift { Act::Choisir(id, m.shift) } else { Act::Select(id) });
         }
         if r.double_clicked() {
             self.focus_title = true;
@@ -1282,13 +1348,22 @@ impl App {
             }
         r.context_menu(|ui| {
             if ui.button(if t.in_my_day(today) { tr!("Retirer de Ma journée   Ctrl+D") } else { tr!("Ajouter à Ma journée   Ctrl+D") }).clicked() {
-                acts.push(Act::MyDay(id));
+                acts.push(Act::Tous(Geste::MaJournee, id));
                 ui.close();
             }
             if ui.button(if t.important { tr!("Retirer l'importance   Ctrl+I") } else { tr!("Important   Ctrl+I") }).clicked() {
-                acts.push(Act::Star(id));
+                acts.push(Act::Tous(Geste::Etoile, id));
                 ui.close();
             }
+            ui.menu_button(tr!("Échéance"), |ui| {
+                let quand = [(tr!("Aujourd'hui"), Some(today)), (tr!("Demain"), Some(today + CDur::days(1))), (tr!("Lundi"), Some(week_start(today) + CDur::days(7))), (tr!("Aucune"), None)];
+                for (nom, d) in quand {
+                    if ui.button(nom).clicked() {
+                        acts.push(Act::Tous(Geste::Dater(d), id));
+                        ui.close();
+                    }
+                }
+            });
             if self.pomo.as_ref().is_some_and(|x| x.task == Some(id)) && ui.button(tr!("Arrêter le pomodoro")).clicked() {
                 acts.push(Act::Pomo(id));
                 ui.close();
@@ -1299,15 +1374,19 @@ impl App {
             }
             ui.menu_button(tr!("Déplacer vers"), |ui| {
                 for l in &self.data.lists {
-                    if l.id != t.list && ui.button(self.data.list_label(l)).clicked() {
-                        acts.push(Act::MoveTo(id, l.id));
+                    if (l.id != t.list || self.choix.contains(&id)) && ui.button(self.data.list_label(l)).clicked() {
+                        acts.push(Act::Tous(Geste::Deplacer(l.id), id));
                         ui.close();
                     }
                 }
             });
+            if ui.button(tr!("Dupliquer   Ctrl+Maj+D")).clicked() {
+                acts.push(Act::Tous(Geste::Dupliquer, id));
+                ui.close();
+            }
             ui.separator();
             if ui.button(RichText::new(tr!("Supprimer   Suppr")).color(p.del)).clicked() {
-                acts.push(Act::Delete(id));
+                acts.push(Act::Tous(Geste::Supprimer, id));
                 ui.close();
             }
         });
@@ -1600,6 +1679,18 @@ impl App {
         } else {
             ui.add_space(6.0);
         }
+        // Alt+↑ / Alt+↓ : l'étape où l'on écrit change de place, le curseur la suit
+        let champ = |i: usize| Id::unique(("d-etape-txt", id, i));
+        if let Some(i) = (0..total).find(|i| ui.memory(|m| m.has_focus(champ(*i)))) {
+            let (haut, bas) = ui.input_mut(|e| (e.consume_key(Modifiers::ALT, Key::ArrowUp), e.consume_key(Modifiers::ALT, Key::ArrowDown)));
+            let j = if haut { i.checked_sub(1) } else { Some(i + 1).filter(|j| bas && *j < total) };
+            if let Some(j) = j {
+                self.data.tasks[ix].steps.swap(i, j);
+                ui.memory_mut(|m| m.request_focus(champ(j)));
+                self.all_steps |= seq; // sinon elle pourrait se cacher parmi les suivantes
+                changed = true;
+            }
+        }
         let mut remove: Option<usize> = None;
         let mut hidden = 0;
         for i in 0..total {
@@ -1626,7 +1717,7 @@ impl App {
             let done = s.done;
             let te = Rect::from_min_max(pos2(dx0 + 24.0, cy - 9.0), pos2(dx1 - 22.0, cy + 9.0));
             let s = &mut self.data.tasks[ix].steps[i];
-            let r = ui.place(te, egui::TextEdit::singleline(&mut s.title).text_color(col).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).id(Id::unique(("d-etape-txt", id, i))));
+            let r = ui.place(te, egui::TextEdit::singleline(&mut s.title).text_color(col).font(f(13.0)).frame(Frame::NONE).margin(Margin::ZERO).id(champ(i)));
             changed |= r.changed();
             if done && !r.has_focus() {
                 let g = ui.painter().layout_no_wrap(s.title.clone(), f(13.0), col);
@@ -1814,7 +1905,7 @@ impl App {
             self.remind_edited |= resp.changed();
             if resp.has_focus() && !self.remind_text.trim().is_empty() {
                 let msg = match nlp::parse_when(&self.remind_text, n) {
-                    Some((d, t)) => format!("→ {}", nlp::describe(d, Some(t.unwrap_or(nine())), today)),
+                    Some((d, t)) => format!("→ {}", nlp::describe(d, Some(t.unwrap_or_else(nlp::heure_rappel)), today)),
                     None => tr!("pas compris").into(),
                 };
                 texte(ui, pos2(vx, cy + 15.0), Align2::LEFT_CENTER, &msg, f(11.0), p.accent);
@@ -1824,7 +1915,7 @@ impl App {
                 if self.remind_text.trim().is_empty() {
                     t.rappeler(None);
                 } else if let Some((d, tm)) = nlp::parse_when(&self.remind_text, n) {
-                    t.rappeler(Some(d.and_time(tm.unwrap_or(nine()))));
+                    t.rappeler(Some(d.and_time(tm.unwrap_or_else(nlp::heure_rappel))));
                 }
                 self.remind_text = t.remind.map(|r| nlp::describe(r.date(), Some(r.time()), today)).unwrap_or_default();
                 changed = true;
@@ -1833,12 +1924,14 @@ impl App {
             let m = bouton(ui, mr, Id::unique("d-rappel-menu"), Icon::ChevronDown, p.muted, &p, tr!("Rappel"));
             egui::Popup::menu(&m).show(|ui| {
                 let in1h = n + CDur::hours(1);
-                let soir = today.and_hms_opt(19, 0, 0).unwrap_or(n);
+                let soir = today.and_time(nlp::heure_soir());
+                let matin = nlp::heure_rappel();
                 let mut quick = vec![(tr!("Dans 1 h"), Some(in1h.with_second(0).unwrap_or(in1h)))];
                 if soir > n {
                     quick.push((tr!("Ce soir"), Some(soir)));
                 }
-                quick.push((tr!("Demain 9h"), Some((today + CDur::days(1)).and_time(nine()))));
+                let demain = format!("{} {}", tr!("Demain"), nlp::heure(matin));
+                quick.push((&demain, Some((today + CDur::days(1)).and_time(matin))));
                 quick.push((tr!("Aucun"), None));
                 for (label, r) in quick {
                     if ui.button(label).clicked() {
@@ -2316,6 +2409,20 @@ impl App {
                         ui.end_row();
                     });
                     ui.add_space(8.0);
+                    ui.label(RichText::new(tr!("Heures").to_uppercase()).font(fb(11.0)).color(p.muted));
+                    egui::Grid::new("heures").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+                        for (nom, h) in [(tr!("Matin"), &mut s.heure_matin), (tr!("Soir"), &mut s.heure_soir), (tr!("Rappel"), &mut s.heure_rappel)] {
+                            ui.label(nom);
+                            let lue = |m: f64| NaiveTime::from_num_seconds_from_midnight_opt(m as u32 * 60, 0).unwrap_or_default();
+                            let mut m = h.num_seconds_from_midnight() / 60;
+                            let champ = egui::DragValue::new(&mut m).range(0..=1439).custom_formatter(|m, _| nlp::heure(lue(m))).custom_parser(|s| nlp::lire_heure(s, now()).map(|h| f64::from(h.num_seconds_from_midnight() / 60)));
+                            if ui.add(champ).changed() {
+                                *h = lue(f64::from(m));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
                     let mut e = [Entree::new("saisie", tr!("Saisie rapide"), Raccourci::lire("Ctrl+Alt+N"))];
                     e[0].raccourci = Raccourci::lire(&s.saisie_touche);
                     if socle::ui::raccourcis::editeur(ui, &p, Id::unique("taches-rac-saisie"), "Tasks", &mut e).is_some() {
@@ -2357,6 +2464,7 @@ impl App {
                 self.saisie_prise = false;
                 tray::set_touche(&s.saisie_touche);
             }
+            nlp::regler_heures(s.heure_matin, s.heure_soir, s.heure_rappel);
             self.data.settings = s;
             self.touch();
         }
@@ -2367,6 +2475,41 @@ impl App {
         }
         if m.close || m.inner {
             self.settings_open = false;
+        }
+    }
+
+    /// Sauvegardes lisibles, la plus récente en haut : un clic la reprend.
+    fn sauvegardes_ui(&mut self, ctx: &egui::Context) {
+        let p = self.pal;
+        let today = self.today;
+        let v = self.sauvegardes.take().unwrap_or_default();
+        let mut prise = None;
+        let m = socle::ui::modal(ctx, "sauvegardes", &p, 340.0, 60.0, |ui| {
+            ui.label(RichText::new(tr!("Restaurer")).font(fb(15.0)).color(p.text));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 200.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, s) in v.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, cr(4.0), p.hover_bg);
+                    }
+                    let n = tr!("{n} tâche|{n} tâches", n = s.taches);
+                    let nr = texte(ui, pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, &n, f(12.5), p.muted);
+                    let jour = if s.jour == today { tr!("aujourd'hui").to_string() } else { long_date(s.jour) };
+                    texte_max(ui, pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &jour, f(14.0), p.text, nr.left() - r.left() - 20.0);
+                    if resp.clicked() {
+                        prise = Some(i);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.button(tr!("Fermer")).clicked()
+        });
+        if let Some(s) = prise.and_then(|i| v.get(i)) {
+            self.restaurer_sauvegarde(s);
+        } else if !(m.close || m.inner) {
+            self.sauvegardes = Some(v);
         }
     }
 
