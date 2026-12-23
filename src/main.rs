@@ -230,11 +230,11 @@ impl Runner {
                 }
                 std::process::exit(0);
             }
-        // essais : `TACHES_ESSAI=cacher` cache la fenêtre après huit images (mesure de mémoire)
-        if self.frames == 8 && socle::testmode::enabled() && std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "cacher") {
+        // essais : `TACHES_ESSAI=cacher` cache la fenêtre après la première image (mesure de mémoire)
+        if self.frames == 1 && socle::testmode::enabled() && std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "cacher") {
             return self.hide();
         }
-        if self.frames < 8 && socle::testmode::enabled() && (std::env::var_os("TACHES_CAPTURE").is_some() || std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "cacher")) {
+        if self.frames < 8 && socle::testmode::enabled() && std::env::var_os("TACHES_CAPTURE").is_some() {
             self.redraw();
         }
         #[cfg(feature = "capture")]
