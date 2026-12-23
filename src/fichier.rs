@@ -118,6 +118,11 @@ pub fn garder(path: &Path, d: &Data, perdus: usize) {
     }
 }
 
+/// Une ligne par fichier, sans mise en page : un tiers plus léger, et autant dans chaque sauvegarde.
+pub fn ecrire(path: &Path, d: &Data, jour: chrono::NaiveDate) -> Result<(), String> {
+    crate::export::ecrire(path, &serde_json::to_vec(d).map_err(|e| e.to_string())?, jour)
+}
+
 fn suffixe(path: &Path, s: &str) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(s);

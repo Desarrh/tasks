@@ -78,6 +78,8 @@ struct Runner {
     quitter_quand_meme: bool,
     /// première image à vide faite (egui n'a pas de polices avant) ; ses textures attendent la première vraie image
     amorce: Option<egui::TexturesDelta>,
+    /// le rendu a été vidé pendant que la fenêtre était cachée
+    polices_a_redonner: bool,
     /// séquence à capturer (`TACHES_SEQUENCE`, feature `capture`)
     #[cfg(feature = "capture")]
     seq: Option<capture::Seq>,
@@ -135,6 +137,9 @@ impl Runner {
             avant.append(std::mem::take(&mut out.textures_delta)); // polices de l'image à vide
             out.textures_delta = avant;
         }
+        if std::mem::take(&mut self.polices_a_redonner) {
+            out.textures_delta.push(egui::TextureId::default(), atlas(&self.ctx));
+        }
         gfx.egui.handle_platform_output(&gfx.window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         if gfx.surface.resize(w, h).is_err() {
@@ -174,7 +179,11 @@ impl Runner {
                 }
                 std::process::exit(0);
             }
-        if self.frames < 8 && socle::testmode::enabled() && std::env::var_os("TACHES_CAPTURE").is_some() {
+        // essais : `TACHES_ESSAI=cacher` cache la fenêtre après huit images (mesure de mémoire)
+        if self.frames == 8 && socle::testmode::enabled() && std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "cacher") {
+            return self.hide();
+        }
+        if self.frames < 8 && socle::testmode::enabled() && (std::env::var_os("TACHES_CAPTURE").is_some() || std::env::var("TACHES_ESSAI").is_ok_and(|e| e == "cacher")) {
             self.redraw();
         }
         #[cfg(feature = "capture")]
@@ -260,7 +269,10 @@ impl Runner {
         if capture.is_some_and(|c| c.exists()) {
             std::process::exit(0);
         }
-        self.redraw(); // la fenêtre principale montre la même tâche
+        // la fenêtre principale ne montre rien de la saisie tant que la tâche n'est pas ajoutée
+        if genre == petite::Genre::Rappels || !a.saisie_ouverte {
+            self.redraw();
+        }
     }
 
     /// Applique ce que l'app a demandé (cacher, quitter, titre).
@@ -356,6 +368,20 @@ impl Runner {
             }
         }
         self.visible = false;
+        self.liberer();
+    }
+
+    /// Fenêtre cachée : ses images (surface, canevas et formes gardées par le rendu) sont rendues,
+    /// soit deux à trois fois largeur × hauteur × 4 octets.
+    fn liberer(&mut self) {
+        let Some(g) = self.gfx.as_mut() else { return };
+        let _ = g.surface.resize(NonZeroU32::MIN, NonZeroU32::MIN);
+        // le rendu garde aussi les textures : on ne le remplace que s'il n'y a que celle des
+        // polices, redonnée entière à la prochaine image (`paint`)
+        if self.frames > 0 && self.ctx.tex_manager().read().num_allocated() == 1 {
+            *g.renderer.borrow_mut() = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+            self.polices_a_redonner = true;
+        }
     }
 
     fn show(&mut self) {
@@ -614,6 +640,12 @@ impl ApplicationHandler<UserEvent> for Runner {
     }
 }
 
+/// La texture des polices, entière.
+fn atlas(ctx: &egui::Context) -> egui::epaint::ImageDelta {
+    let options = ctx.tex_manager().read().meta(egui::TextureId::default()).map_or(egui::TextureOptions::LINEAR, |m| m.options);
+    egui::epaint::ImageDelta::full(ctx.fonts(|f| f.image()), options)
+}
+
 /// Fenêtre cachée : une image egui à vide, pour que l'habillage adopte le thème partagé (`debut`
 /// s'appelle dans `run_ui`, et egui n'a pas de polices avant sa première image). Ses textures sont
 /// gardées pour la première vraie image.
@@ -682,7 +714,10 @@ fn main() {
         sound::MUTE.store(true, std::sync::atomic::Ordering::Relaxed); // règle n° 0 : aucun son
     }
     // avant les commandes : la langue décide aussi des mots compris à la saisie
-    socle::i18n::init(&[("en", include_str!("../lang/en.txt"))], &fichier::langue(&data_path()));
+    // (la fenêtre, elle, la prend en lisant ses tâches : le fichier n'est lu qu'une fois)
+    let fenetre = args.iter().all(|a| a == "--demarrage");
+    let langue = if fenetre { String::new() } else { fichier::langue(&data_path()) };
+    socle::i18n::init(&[("en", include_str!("../lang/en.txt"))], &langue);
     // commandes sans fenêtre (Lanceur) : jamais d'interface ici
     if let Some(code) = cli::run(&args, &data_path()) {
         std::process::exit(code);
@@ -730,7 +765,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Default::default(), echec_dit: false, quitter_quand_meme: false, amorce: None, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
+    let mut runner = Runner { ctx, proxy, gfx: None, petites: Vec::new(), app: None, next_repaint: None, visible: false, start_hidden, args, title: String::new(), frames: 0, attente: 0, started: Instant::now(), confirme: false, maj_cache: Instant::now(), rappels_vus: Default::default(), echec_dit: false, quitter_quand_meme: false, amorce: None, polices_a_redonner: false, #[cfg(feature = "capture")] seq: capture::Seq::charger("TACHES_SEQUENCE") };
     let _ = event_loop.run_app(&mut runner);
 }
 

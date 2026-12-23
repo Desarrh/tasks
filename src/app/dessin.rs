@@ -169,9 +169,16 @@ fn champ_liens(ui: &mut Ui, zone: Rect, id: Id, texte: &mut String, font: FontId
     resp
 }
 
-/// Rang d'un groupe d'échéance (ordre d'affichage).
-pub(super) fn rang(g: &str) -> u8 {
-    [tr!("En retard"), tr!("Aujourd'hui"), tr!("Demain"), tr!("Cette semaine"), tr!("Plus tard"), tr!("Sans date")].iter().position(|x| *x == g).unwrap_or(9) as u8
+/// Titre d'un groupe d'échéance (`App::rang`).
+fn nom_groupe(rang: u8) -> &'static str {
+    match rang {
+        0 => tr!("En retard"),
+        1 => tr!("Aujourd'hui"),
+        2 => tr!("Demain"),
+        3 => tr!("Cette semaine"),
+        4 => tr!("Plus tard"),
+        _ => tr!("Sans date"),
+    }
 }
 
 impl App {
@@ -211,6 +218,7 @@ impl App {
         if self.step_for.is_some() && self.step_for != self.sel {
             self.poser_etape();
         }
+        self.ranger(n);
         let cmds = self.commands();
         self.palette.handle_shortcut(&ctx);
         if let Some(id) = self.palette.show(&ctx, &self.pal, &cmds) {
@@ -662,7 +670,8 @@ impl App {
         let p = self.pal;
         let main = ui.max_rect();
         let (mx0, mx1) = Self::marges(main);
-        let (act, done) = self.visible(n);
+        self.ranger(n); // une touche vient peut-être de changer de vue
+        let (act, done, masquees) = (self.affiche.act.clone(), self.affiche.done.clone(), self.affiche.masquees.clone());
 
         // en-tête : titre affiche, compte, date. La date raccourcit, puis disparaît, avant le titre
         let large = |ui: &Ui, s: &str, font: FontId| ui.painter().layout_no_wrap(s.to_string(), font, p.text).size().x;
@@ -715,13 +724,13 @@ impl App {
         y += 12.0;
         trait_h(ui, mx0, mx1, y, p.border);
 
-        self.shown = act.clone();
+        self.shown.clear();
+        self.shown.extend(act.iter().map(|l| l.0));
         if self.show_done {
-            self.shown.extend(done.iter().copied());
+            self.shown.extend(done.iter().map(|l| l.0));
         }
-        let masquees = self.masquees();
         if self.show_hidden {
-            self.shown.extend(masquees.iter().copied());
+            self.shown.extend(masquees.iter().map(|l| l.0));
         }
         let table = Rect::from_min_max(pos2(mx0 - 8.0, y + 1.0), pos2(mx1 + 8.0, main.bottom()));
         let mut cu = ui.new_child(UiBuilder::new().max_rect(table));
@@ -733,17 +742,15 @@ impl App {
                 ui.vertical_centered(|ui| ui.label(RichText::new(tr!("Aucun résultat")).color(p.muted)));
             }
             let groupes = matches!(self.view, View::Planned | View::MyDay | View::Important);
-            let mut group = "";
-            for id in &act {
-                if groupes {
-                    let g = self.data.get(*id).map_or("", |t| self.planned_group(t));
-                    if g != group {
-                        group = g;
-                        let k = act.iter().filter(|i| self.data.get(**i).is_some_and(|t| self.planned_group(t) == g)).count();
-                        if self.entete_groupe(ui, g, k, &geo) {
-                            let retard = act.iter().copied().filter(|i| self.data.get(*i).is_some_and(|t| self.planned_group(t) == g)).collect();
-                            acts.push(Act::Rattraper(retard));
-                        }
+            let mut group = None;
+            for (i, id) in act.iter().enumerate() {
+                let g = if groupes { self.tache(*id).map(|t| self.rang(t)) } else { None };
+                if g != group {
+                    group = g;
+                    // triées : les tâches d'un groupe se suivent
+                    let siennes = || act[i..].iter().take_while(|l| self.tache(**l).map(|t| self.rang(t)) == g);
+                    if self.entete_groupe(ui, g.unwrap_or(5), siennes().count(), &geo) {
+                        acts.push(Act::Rattraper(siennes().map(|l| l.0).collect()));
                     }
                 }
                 self.row(ui, *id, acts, n, &geo);
@@ -757,7 +764,7 @@ impl App {
                     self.show_done = !self.show_done;
                 }
                 if self.show_done {
-                    for id in &done {
+                    for id in done.iter() {
                         self.row(ui, *id, acts, n, &geo);
                     }
                 }
@@ -771,7 +778,7 @@ impl App {
                     self.show_hidden = !self.show_hidden;
                 }
                 if self.show_hidden {
-                    for id in &masquees {
+                    for id in masquees.iter() {
                         self.row(ui, *id, acts, n, &geo);
                     }
                 }
@@ -781,13 +788,13 @@ impl App {
     }
 
     /// « EN RETARD 2 », « AUJOURD'HUI ven. 11 »… Vrai : clic sur « → Aujourd'hui » du retard.
-    fn entete_groupe(&self, ui: &mut Ui, g: &str, k: usize, geo: &Cols) -> bool {
+    fn entete_groupe(&self, ui: &mut Ui, g: u8, k: usize, geo: &Cols) -> bool {
         let p = &self.pal;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         let y = r.top() + 20.0;
-        let retard = g == tr!("En retard");
-        let t = texte(ui, pos2(geo.mx0, y), Align2::LEFT_CENTER, &g.to_uppercase(), fb(11.0), if retard { p.accent } else { p.text });
-        let sous = match rang(g) {
+        let retard = g == 0;
+        let t = texte(ui, pos2(geo.mx0, y), Align2::LEFT_CENTER, &nom_groupe(g).to_uppercase(), fb(11.0), if retard { p.accent } else { p.text });
+        let sous = match g {
             1 => nlp::describe_court(self.today),
             2 => nlp::describe_court(self.today + CDur::days(1)),
             _ => k.to_string(),
@@ -1102,8 +1109,26 @@ impl App {
         String::new()
     }
 
-    fn row(&mut self, ui: &mut Ui, id: u64, acts: &mut Vec<Act>, n: NaiveDateTime, g: &Cols) {
-        let Some(t) = self.data.get(id).cloned() else { return };
+    /// Vrai : à l'étroit, l'échéance, le rappel, la suite ou la liste passent sous le titre.
+    fn deux_lignes(&self, t: &Task, g: &Cols) -> bool {
+        let jour = t.due.or(t.remind.map(|r| r.date()));
+        let proche = matches!(self.view, View::Planned | View::MyDay | View::Important) && jour.is_some_and(|d| matches!((d - self.today).num_days(), 0 | 1));
+        g.c_ech.is_none() && ((jour.is_some() && !proche) || !matches!(self.view, View::List(_)) || t.remind.is_some_and(|r| !t.reminded || r.date() >= self.today) || !self.suite(t).is_empty())
+    }
+
+    fn row(&mut self, ui: &mut Ui, l: Ligne, acts: &mut Vec<Act>, n: NaiveDateTime, g: &Cols) {
+        let Some(t) = self.tache(l) else { return };
+        let id = t.id;
+        let sous = self.deux_lignes(t, g);
+        let taille = vec2(ui.available_width(), self.ligne() + if sous { 14.0 * self.k() } else { 0.0 });
+        // hors de la vue : la place seulement (sauf la tâche qu'on glisse, ou vers qui défiler)
+        if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, taille))
+            && !(self.vers_sel && self.sel == Some(id))
+            && egui::DragAndDrop::payload::<DragTask>(ui.ctx()).is_none_or(|d| d.0 != id) {
+                ui.allocate_space(taille);
+                return;
+            }
+        let t = t.clone();
         let p = self.pal;
         let today = self.today;
         // à l'étroit, l'échéance, le rappel et la liste passent sous le titre
@@ -1122,8 +1147,8 @@ impl App {
         // « aujourd'hui » et « demain » sont déjà le titre de leur groupe
         let groupe = matches!(self.view, View::Planned | View::MyDay | View::Important) && jour.is_some_and(|d| d == today || d == today + CDur::days(1));
         let date = date.filter(|_| g.c_ech.is_some() || !groupe);
-        let sous = g.c_ech.is_none() && (date.is_some() || !dessous.is_empty());
-        let (row, r) = ui.allocate_exact_size(vec2(ui.available_width(), self.ligne() + if sous { 14.0 * k } else { 0.0 }), Sense::click_and_drag());
+        debug_assert_eq!(sous, g.c_ech.is_none() && (date.is_some() || !dessous.is_empty()));
+        let (row, r) = ui.allocate_exact_size(taille, Sense::click_and_drag());
         let sel = self.sel == Some(id);
         if sel && std::mem::take(&mut self.vers_sel) {
             ui.scroll_to_rect(row, None);

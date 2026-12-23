@@ -445,8 +445,7 @@ fn direct(args: &[String], path: &Path) -> i32 {
         }
         None => executer(&mut d, args, now),
     };
-    let ecrire = |d: &Data| serde_json::to_vec_pretty(d).map_err(|e| e.to_string()).and_then(|j| export::ecrire(path, &j, now.date()));
-    let r = r.and_then(|v| ecrire(&d).map(|()| v));
+    let r = r.and_then(|v| crate::fichier::ecrire(path, &d, now.date()).map(|()| v));
     let code = afficher(args, &reponse(&r));
     if let Some(s) = son.filter(|_| r.is_ok() && d.settings.sons && !sound::MUTE.load(std::sync::atomic::Ordering::Relaxed)) {
         sound::play(s, d.settings.volume);

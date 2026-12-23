@@ -15,7 +15,9 @@ use socle::icons::Icon;
 use socle::theme::{self, Habillage, ModeTheme, Palette as Colors};
 use socle::tr;
 use socle::ui::Command;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Icônes proposées pour les listes (nom enregistré, icône).
@@ -63,7 +65,7 @@ fn instant() -> Instant {
     Instant::now()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum View {
     MyDay,
     Important,
@@ -129,6 +131,21 @@ pub struct Out {
     pub montrer: bool,
     /// le fichier de tâches est de nouveau lisible : tout relire
     pub relire: bool,
+}
+
+/// Une tâche et sa place dans `data.tasks` : la retrouver ne reparcourt pas la liste.
+type Ligne = (u64, usize);
+
+/// Ce que montrent la liste et le rail, calculé une fois par changement et non à chaque image.
+#[derive(Default)]
+struct Affiche {
+    cle: Option<(u64, NaiveDate, View, String)>,
+    /// une tâche cochée quitte sa place à ce moment
+    jusqu: Option<NaiveDateTime>,
+    act: Rc<Vec<Ligne>>,
+    done: Rc<Vec<Ligne>>,
+    masquees: Rc<Vec<Ligne>>,
+    comptes: HashMap<View, usize>,
 }
 
 /// Lignes du détail, chacune un bit.
@@ -262,6 +279,7 @@ pub struct App {
     focus_champ: Option<Champ>,
     /// animations (tâche, début) : coche ou palier
     anim: Vec<(u64, Instant)>,
+    affiche: Affiche,
     /// ordre affiché (pour ↑↓)
     shown: Vec<u64>,
     /// la sélection vient de bouger au clavier : la liste défile jusqu'à elle
@@ -274,6 +292,8 @@ impl App {
         ctx.set_fonts(polices.clone());
         socle::icons::set_bold_available(true);
         let (mut data, perdus, blocage) = crate::fichier::ouvrir(&path);
+        #[cfg(not(test))] // une langue pour tout le programme : les tests tournent ensemble
+        socle::i18n::set(&data.settings.langue);
         crate::fichier::garder(&path, &data, perdus);
         data.version = data.version.max(DATA_VERSION);
         if data.list(DEFAULT_LIST).is_none() {
@@ -382,6 +402,7 @@ impl App {
             champs: (0, 0),
             focus_champ: None,
             anim: Vec::new(),
+            affiche: Affiche::default(),
             shown: Vec::new(),
             vers_sel: false,
         }
@@ -422,14 +443,8 @@ impl App {
             return Some(Duration::from_millis(50));
         }
         self.dirty = None;
-        match serde_json::to_vec_pretty(&self.data) {
-            Ok(json) => {
-                let p = self.path.clone();
-                let jour = self.today;
-                self.writer = Some(std::thread::spawn(move || crate::export::ecrire(&p, &json, jour)));
-            }
-            Err(e) => self.toasts.error(e.to_string()),
-        }
+        let (d, p, jour) = (self.data.clone(), self.path.clone(), self.today);
+        self.writer = Some(std::thread::spawn(move || crate::fichier::ecrire(&p, &d, jour)));
         Some(Duration::from_millis(50))
     }
 
@@ -485,7 +500,7 @@ impl App {
         if self.dirty.is_none() {
             return Ok(());
         }
-        let r = serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string()).and_then(|json| crate::export::ecrire(&self.path, &json, self.today));
+        let r = crate::fichier::ecrire(&self.path, &self.data, self.today);
         match &r {
             Ok(()) => self.dirty = None,
             Err(e) => self.non_enregistre(e),
@@ -707,7 +722,7 @@ impl App {
         if let Some(id) = self.pomo_task.filter(|id| self.data.get(*id).is_some_and(|t| !t.is_done())) {
             return Some(id);
         }
-        self.data.tasks.iter().filter(|t| t.in_my_day(self.today) && !t.is_done()).min_by_key(|t| (dessin::rang(self.planned_group(t)), -t.order)).map(|t| t.id)
+        self.data.tasks.iter().filter(|t| t.in_my_day(self.today) && !t.is_done()).min_by_key(|t| (self.rang(t), -t.order)).map(|t| t.id)
     }
 
     /// `prochaine` : hors pomodoro, montrer la prochaine tâche de Ma journée (widget).
@@ -1411,23 +1426,48 @@ impl App {
         self.de_la_vue(t, v) && (v == View::MyDay || !t.masquee(self.today))
     }
 
+    /// Met à jour `affiche` si quelque chose a changé : tâches, jour, vue, recherche, ou une tâche
+    /// cochée qui descend dans les terminées.
+    fn ranger(&mut self, now: NaiveDateTime) {
+        let a = &self.affiche;
+        if a.jusqu.is_none_or(|j| now < j) && a.cle.as_ref().is_some_and(|(g, j, v, q)| *g == self.generation && *j == self.today && *v == self.view && *q == self.query) {
+            return;
+        }
+        let (act, done) = self.visible(now);
+        let mut comptes = HashMap::new();
+        for t in self.data.tasks.iter().filter(|t| !t.is_done()) {
+            for v in [View::MyDay, View::Important, View::Planned, View::List(t.list)] {
+                if self.matches(t, v) {
+                    *comptes.entry(v).or_default() += 1;
+                }
+            }
+        }
+        let jusqu = self.data.tasks.iter().filter(|t| !t.settled(now)).filter_map(|t| t.done_at).min().map(|d| d + CDur::seconds(UNDO_SECS));
+        let cle = Some((self.generation, self.today, self.view, self.query.clone()));
+        self.affiche = Affiche { cle, jusqu, act: act.into(), done: done.into(), masquees: self.masquees().into(), comptes };
+    }
+
+    fn tache(&self, l: Ligne) -> Option<&Task> {
+        self.data.tasks.get(l.1).filter(|t| t.id == l.0).or_else(|| self.data.get(l.0))
+    }
+
     /// Tâches de la vue dont la date de début n'est pas arrivée, la plus proche d'abord.
-    fn masquees(&self) -> Vec<u64> {
+    fn masquees(&self) -> Vec<Ligne> {
         let v = self.view;
         if v == View::MyDay {
             return Vec::new();
         }
-        let mut m: Vec<&Task> = self.data.tasks.iter().filter(|t| t.masquee(self.today) && self.de_la_vue(t, v)).collect();
-        m.sort_by_key(|t| (t.debut, -t.order));
-        m.iter().map(|t| t.id).collect()
+        let mut m: Vec<(usize, &Task)> = self.data.tasks.iter().enumerate().filter(|(_, t)| t.masquee(self.today) && self.de_la_vue(t, v)).collect();
+        m.sort_by_key(|(_, t)| (t.debut, -t.order));
+        m.iter().map(|(i, t)| (t.id, *i)).collect()
     }
 
     fn count(&self, v: View) -> usize {
-        self.data.tasks.iter().filter(|t| !t.is_done() && self.matches(t, v)).count()
+        self.affiche.comptes.get(&v).copied().unwrap_or_default()
     }
 
     /// (en cours, terminées) pour la vue courante.
-    fn visible(&mut self, now: NaiveDateTime) -> (Vec<u64>, Vec<u64>) {
+    fn visible(&mut self, now: NaiveDateTime) -> (Vec<Ligne>, Vec<Ligne>) {
         if self.view == View::Search {
             if self.index_gen != self.generation {
                 self.index.clear();
@@ -1439,42 +1479,37 @@ impl App {
                 }
                 self.index_gen = self.generation;
             }
-            let hits: Vec<u64> = if self.query.trim().is_empty() { Vec::new() } else { self.index.search(&self.query, 200).into_iter().filter_map(|h| self.index_ids.get(h.index).copied()).collect() };
-            let (a, d): (Vec<u64>, Vec<u64>) = hits.into_iter().partition(|id| self.data.get(*id).is_some_and(|t| !t.settled(now)));
-            return (a, d);
+            let hits: Vec<Ligne> = if self.query.trim().is_empty() { Vec::new() } else { self.index.search(&self.query, 200).into_iter().filter_map(|h| Some((*self.index_ids.get(h.index)?, h.index))).collect() };
+            return hits.into_iter().partition(|l| self.tache(*l).is_some_and(|t| !t.settled(now)));
         }
         let v = self.view;
-        let mut act: Vec<&Task> = self.data.tasks.iter().filter(|t| self.matches(t, v) && !t.settled(now)).collect();
-        let mut done: Vec<&Task> = self.data.tasks.iter().filter(|t| self.matches(t, v) && t.settled(now)).collect();
+        let (mut done, mut act): (Vec<(usize, &Task)>, Vec<_>) = self.data.tasks.iter().enumerate().filter(|(_, t)| self.matches(t, v)).partition(|(_, t)| t.settled(now));
         if v == View::Planned {
-            act.sort_by_key(|t| (t.due.or(t.remind.map(|r| r.date())), t.remind, -t.order));
+            act.sort_by_key(|(_, t)| (t.due.or(t.remind.map(|r| r.date())), t.remind, -t.order));
         } else if matches!(v, View::MyDay | View::Important) {
             // échéancier : groupé par échéance, ordre manuel dans chaque groupe
-            act.sort_by_key(|t| (dessin::rang(self.planned_group(t)), -t.order));
+            act.sort_by_key(|(_, t)| (self.rang(t), -t.order));
         } else {
-            act.sort_by_key(|t| -t.order);
+            act.sort_by_key(|(_, t)| -t.order);
         }
-        done.sort_by_key(|t| std::cmp::Reverse(t.done_at));
-        (act.iter().map(|t| t.id).collect(), done.iter().map(|t| t.id).collect())
+        done.sort_by_key(|(_, t)| std::cmp::Reverse(t.done_at));
+        let lignes = |v: Vec<(usize, &Task)>| v.iter().map(|(i, t)| (t.id, *i)).collect();
+        (lignes(act), lignes(done))
     }
 
     fn en_retard(&self, t: &Task) -> bool {
         !t.is_done() && t.due.or(t.remind.map(|r| r.date())).is_some_and(|d| d < self.today)
     }
 
-    fn planned_group(&self, t: &Task) -> &'static str {
-        let Some(d) = t.due.or(t.remind.map(|r| r.date())) else { return tr!("Sans date") };
-        let today = self.today;
-        if d < today {
-            tr!("En retard")
-        } else if d == today {
-            tr!("Aujourd'hui")
-        } else if d == today + CDur::days(1) {
-            tr!("Demain")
-        } else if d < today + CDur::days(7) {
-            tr!("Cette semaine")
-        } else {
-            tr!("Plus tard")
+    /// Groupe d'échéance, dans l'ordre d'affichage (`dessin::nom_groupe`).
+    fn rang(&self, t: &Task) -> u8 {
+        let Some(d) = t.due.or(t.remind.map(|r| r.date())) else { return 5 };
+        match (d - self.today).num_days() {
+            ..=-1 => 0,
+            0 => 1,
+            1 => 2,
+            2..=6 => 3,
+            _ => 4,
         }
     }
 
@@ -1843,8 +1878,14 @@ impl App {
 /// « affiche » de l'identité Tâches). Construites une fois, partagées avec le widget.
 fn polices() -> egui::FontDefinitions {
     let mut d = theme::font_definitions(theme::FontOptions { bold: true, emoji: false, symbols: true });
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguibl.ttf") {
-        d.font_data.insert("segoe-black".into(), egui::FontData::from_owned(bytes).into());
+    // celles du socle sont lues en entier : remplacées par le fichier projeté, partagé avec Windows
+    for (nom, fichier) in [("segoe", "segoeui"), ("consolas", "consola"), ("segsym", "seguisym"), ("segoe-bold", "segoeuib")] {
+        if let (Some(f), Some(octets)) = (d.font_data.get_mut(nom), projeter(&format!(r"C:\Windows\Fonts\{fichier}.ttf"))) {
+            *f = egui::FontData::from_static(octets).into();
+        }
+    }
+    if let Some(octets) = projeter(r"C:\Windows\Fonts\seguibl.ttf") {
+        d.font_data.insert("segoe-black".into(), egui::FontData::from_static(octets).into());
         let mut fam = vec!["segoe-black".to_string()];
         fam.extend(d.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
         d.families.insert(theme::display(), fam);
@@ -1853,6 +1894,26 @@ fn polices() -> egui::FontDefinitions {
         d.families.insert(theme::display(), repli);
     }
     d
+}
+
+/// Un fichier projeté en mémoire jusqu'à la fin du programme : ses pages sont celles du cache de
+/// Windows, elles ne comptent pas dans la mémoire de l'appli.
+fn projeter(chemin: &str) -> Option<&'static [u8]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+    let f = std::fs::File::open(chemin).ok()?;
+    let n = usize::try_from(f.metadata().ok()?.len()).ok().filter(|n| *n > 0)?;
+    // la vue garde le fichier ouvert : Windows refuse alors de le raccourcir ou de l'effacer
+    unsafe {
+        let m = CreateFileMappingW(f.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
+        if m.is_null() {
+            return None;
+        }
+        let v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, n);
+        CloseHandle(m);
+        (!v.Value.is_null()).then(|| std::slice::from_raw_parts(v.Value.cast::<u8>(), n))
+    }
 }
 
 /// Secondes depuis la dernière action à la souris ou au clavier (0 pendant un essai).
@@ -2580,6 +2641,66 @@ mod tests {
         a.run(&ctx, "due");
         assert!(lignes(&mut a).contains(&"Échéance".to_string()));
         assert!(ctx.memory(|m| m.has_focus(Id::unique("d-echeance"))));
+    }
+
+    /// L'ordre affiché est gardé d'une image à l'autre : il doit suivre chaque changement, et la
+    /// tâche cochée qui descend toute seule après cinq secondes.
+    #[test]
+    fn ordre_garde_mais_a_jour() {
+        let mut a = app("ordre");
+        a.view = View::List(DEFAULT_LIST);
+        let ids: Vec<u64> = (0..4).map(|i| a.add_parsed(&format!("t{i}"), a.view).unwrap()).collect();
+        let n = now();
+        let vus = |a: &App| (a.affiche.act.iter().map(|l| l.0).collect::<Vec<_>>(), a.affiche.done.len(), a.count(View::List(DEFAULT_LIST)), a.count(View::Important));
+        a.ranger(n);
+        assert_eq!(vus(&a), (vec![ids[3], ids[2], ids[1], ids[0]], 0, 4, 0));
+        a.apply(Act::Star(ids[1]));
+        a.apply(Act::Toggle(ids[2]));
+        a.ranger(now());
+        assert_eq!(vus(&a), (vec![ids[3], ids[2], ids[1], ids[0]], 0, 3, 1), "cochée, encore à sa place");
+        a.ranger(now() + CDur::seconds(UNDO_SECS + 1));
+        assert_eq!(vus(&a), (vec![ids[3], ids[1], ids[0]], 1, 3, 1), "sans autre changement");
+        a.apply(Act::Delete(ids[3]));
+        a.ranger(now());
+        assert!(a.affiche.act.iter().all(|l| a.data.tasks[l.1].id == l.0) && !a.shown.contains(&ids[3]));
+        a.view = View::Important;
+        a.ranger(now());
+        assert_eq!(vus(&a).0, [ids[1]]);
+        (a.view, a.query) = (View::Search, "t0".into());
+        a.ranger(now());
+        assert_eq!(vus(&a).0, [ids[0]]);
+    }
+
+    /// Fenêtre cachée puis remontrée : le rendu vidé redessine exactement la même image.
+    #[test]
+    fn rendu_vide_puis_redonne() {
+        use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+        let mut a = app("rendu");
+        a.add_parsed("une tâche demain 18h #courses !", View::MyDay);
+        (a.view, a.focus_new) = (View::Planned, false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(polices());
+        let mut rendu = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let mut image = |rendu: &mut EguiSoftwareRender, redonner: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 500.0))), time: Some(1.0), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| a.frame(ui));
+            if redonner {
+                out.textures_delta.push(egui::TextureId::default(), crate::atlas(&ctx));
+            }
+            let prims = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            let mut px = vec![0u32; 700 * 500];
+            rendu.render(&mut BufferMutRef::new(bytemuck::cast_slice_mut(&mut px), 700, 500), &prims, &out.textures_delta, out.pixels_per_point);
+            vide(out);
+            px
+        };
+        for _ in 0..3 {
+            image(&mut rendu, false);
+        }
+        let avant = image(&mut rendu, false);
+        assert_eq!(ctx.tex_manager().read().num_allocated(), 1);
+        let mut neuf = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let apres = image(&mut neuf, true);
+        assert!(avant.iter().any(|p| *p != avant[0]) && avant == apres);
     }
 
     #[test]

@@ -55,16 +55,26 @@ impl Historique {
     }
 
     fn difference(&mut self, d: &Data) -> Pas {
-        let mut avant: HashMap<u64, Task> = std::mem::take(&mut self.taches).into_iter().map(|t| (t.id, t)).collect();
         let mut taches = Vec::new();
-        for t in &d.tasks {
-            match avant.remove(&t.id) {
-                Some(a) if pareil(&a, t) => {}
-                a => taches.push((a, Some(t.clone()))),
+        if self.taches.len() == d.tasks.len() && self.taches.iter().zip(&d.tasks).all(|(a, b)| a.id == b.id) {
+            // le cas courant, une frappe ou une coche : seule la tâche changée est copiée
+            for (a, t) in self.taches.iter_mut().zip(&d.tasks).filter(|(a, t)| a != t) {
+                let avant = std::mem::replace(a, t.clone());
+                if !pareil(&avant, t) {
+                    taches.push((Some(avant), Some(t.clone())));
+                }
             }
+        } else {
+            let mut avant: HashMap<u64, Task> = std::mem::take(&mut self.taches).into_iter().map(|t| (t.id, t)).collect();
+            for t in &d.tasks {
+                match avant.remove(&t.id) {
+                    Some(a) if pareil(&a, t) => {}
+                    a => taches.push((a, Some(t.clone()))),
+                }
+            }
+            taches.extend(avant.into_values().map(|a| (Some(a), None)));
+            self.taches = d.tasks.clone();
         }
-        taches.extend(avant.into_values().map(|a| (Some(a), None)));
-        self.taches = d.tasks.clone();
         let garder = |r: &mut Rc<Vec<List>>| if **r != d.lists { std::mem::replace(r, Rc::new(d.lists.clone())) } else { r.clone() };
         let listes = (garder(&mut self.listes), self.listes.clone());
         let corbeille = if *self.corbeille != d.corbeille { std::mem::replace(&mut self.corbeille, Rc::new(d.corbeille.clone())) } else { self.corbeille.clone() };
