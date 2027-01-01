@@ -160,7 +160,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             sombre: None,
-            sons: true, volume: 0.6, pomo_travail: 25, pomo_pause: 5, pomo_longue: 15, pomo_cycles: 4, notifications: true, demarrage_windows: true, suggestions_matin: true,
+            sons: true, volume: 0.6, pomo_travail: 25, pomo_pause: 5, pomo_longue: 15, pomo_cycles: 4, notifications: true, demarrage_windows: false, suggestions_matin: true,
             langue: String::new(),
             apparence: apparence_defaut(),
             widget: true,

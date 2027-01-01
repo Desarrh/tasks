@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "taches"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "bytemuck",
  "chrono",

@@ -396,7 +396,7 @@ impl Runner {
         }
         if !socle::testmode::enabled() {
             if !a.bloque() {
-                tray::autostart(a.data.settings.demarrage_windows);
+                a.data.settings.demarrage_windows = tray::autostart_au_lancement();
             }
             tray::set_touche(&a.data.settings.saisie_touche);
         }
