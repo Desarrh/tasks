@@ -1,6 +1,6 @@
 # Tasks
 
-**[⬇ Télécharger Tasks.exe](https://github.com/Desarrh/tasks/releases/latest/download/Tasks.exe)** · **[⬇ Download Tasks.exe](https://github.com/Desarrh/tasks/releases/latest/download/Tasks.exe)**
+**[⬇ Download Tasks.exe](https://github.com/Desarrh/tasks/releases/latest/download/Tasks.exe)**
 
 Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Tasks page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/taches.md)
 
@@ -9,10 +9,10 @@ Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps
 A fast, local to-do app for Windows (formerly Tâches), written in Rust (egui, CPU rendering). Inspired by Microsoft To Do, with no account and no sync: everything stays in `%APPDATA%\Tasks\taches.json`. A single portable exe, no admin rights.
 
 - **To Do basics**: My Day, Important, Planned, Tasks and your own lists (create, rename, reorder by drag or menu, pick an icon). Tasks have a title, note, due date, reminder, star and steps. Drag a task onto a list, My Day, Important or Planned; drag it onto another task to reorder.
-- **Natural input** (French and English, see below): `beurre demain 18h #courses !` gives the title, due date and reminder, list (created if needed) and importance, with a live preview while you type. Understands `demain`, `lundi matin`, `dans 3 jours`, `18h30`, `avant le 12`, `3 déc`, `ce soir`, `x8` / `3 fois par semaine`…, and leaves ordinary words in the title.
+- **Natural input** (French and English, see below): `butter tomorrow 6pm #groceries !` gives the title, due date and reminder, list (created if needed) and importance, with a live preview while you type. Understands `tomorrow`, `monday`, `in 3 days`, `6:30 pm`, `avant le 12`, `3 déc`, `ce soir`, `x8` / `3 fois par semaine`…, and leaves ordinary words in the title.
 - **Recurring tasks**: every day, weekdays, chosen weekdays ("every Monday and Thursday"), every N weeks, the 15th of the month, the last day of the month, "the first Monday of the month", every year, with an optional end date. Checking an occurrence creates the next one (a missed one never piles up: you get a single overdue task), and undoing it takes the next one back. Steps are unchecked in each new occurrence, and today's occurrence shows up in My Day. Type it (`pay rent every 1st of the month`, `standup every weekday 9am`, `payer le loyer tous les 1er du mois`, or `water plants every 3 days after completion` to count from the day you check it) or set it with the mouse: Repeat row in the task panel.
 - **Several tasks at once**: Ctrl+click, Shift+click or Ctrl+A, then check, date, move or delete them together; Ctrl+Shift+D duplicates. Paste several lines to get one task per line. After `#`, Tab completes the name of an existing list.
-- **Start date**: `change tyres starting March 15` (or `à partir du 15 mars`) keeps the task hidden until that day; hidden tasks wait in a folded section at the bottom of their list.
+- **Start date**: `change tyres starting March 15` keeps the task hidden until that day; hidden tasks wait in a folded section at the bottom of their list.
 - **Quick add from anywhere**: Ctrl+Alt+N (adjustable) opens a small field over any app; Enter adds the task with the same natural input and preview, Esc closes it.
 - **Undo everything**: Ctrl+Z and Ctrl+Shift+Z step back and forth through your changes; deleted tasks and lists wait 30 days in the trash.
 - **Ding** when a task is done, with a small burst animation. A finished task stays in place 5 s with an Undo button before moving down.
@@ -29,7 +29,7 @@ A fast, local to-do app for Windows (formerly Tâches), written in Rust (egui, C
 - **Your hours**: choose what "morning", "evening" and a reminder without a time mean (Settings). The window reopens at its last size and place.
 - **Keyboard**: Ctrl+N new task, Space check (counter +1), Shift+Space counter −1, ↑↓ move, Enter edit, Delete delete, Ctrl+Z undo, Ctrl+Shift+Z redo, Ctrl+D My Day, Ctrl+I important, Ctrl+T due date, Ctrl+P pomodoro, Ctrl+J suggestions, Ctrl+F search (fuzzy, accent-insensitive), Ctrl+1…9 views and lists, Ctrl+K command palette, F1 help.
 
-## English
+## English and French
 
 The interface is available in English and French. It follows your Windows regional format, then the display language; you can also pick one in Settings, or from the command palette (Ctrl+K, "Language").
 
@@ -39,6 +39,6 @@ With the English interface, natural input understands English too: `buy milk tom
 
 All sounds are synthesized in code (no files, no audio library). Volume and mute are in the settings.
 
-`Tasks.exe --ajouter "beurre demain #courses"` adds a task (forwarded to the running instance). The command line can also list, edit, date, postpone, check, delete and restore tasks, and export them to Markdown, CSV or text (`--exporter md --vers tasks.md`), with JSON answers for scripts and AI assistants: see [docs/assistants.md](docs/assistants.md), or `Tasks.exe --aide`.
+`Tasks.exe --ajouter "butter tomorrow #groceries"` adds a task (forwarded to the running instance). The command line can also list, edit, date, postpone, check, delete and restore tasks, and export them to Markdown, CSV or text (`--exporter md --vers tasks.md`), with JSON answers for scripts and AI assistants: see [docs/assistants.md](docs/assistants.md), or `Tasks.exe --aide`.
 
 Build: `cargo build --release`. GPL-3.0-or-later license.
